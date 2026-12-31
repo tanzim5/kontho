@@ -5,7 +5,8 @@
 [ -n "$GITHUB_ACTIONS" ] || { echo "Only for a runner."; exit 1; }
 root=$(cd "$(dirname "$0")/.." && pwd); part=$2; mkdir -p "$3/data"; out=$(cd "$3" && pwd); id=app.kontho.desktop
 cp -R "$1" /Applications/; app=/Applications/Kontho.app; db="$out/data/kontho.db"
-fail=0; check() { if printf '%s' "$2" | grep -qiE "$3"; then echo "ok: $1"; else echo "WRONG: $1: $2"; fail=1; fi; }
+fail=0; codesign --verify --deep --strict "$app" && echo "ok: the signature holds" || fail=1
+check() { if printf '%s' "$2" | grep -qiE "$3"; then echo "ok: $1"; else echo "WRONG: $1: $2"; fail=1; fi; }
 log() { echo "--- kontho.log"; cat "$out/data/kontho.log"; echo "---"; }
 finish() { log; ls "$HOME/Library/Logs/DiagnosticReports" 2>/dev/null | grep -i kontho && { fail=1; cp "$HOME"/Library/Logs/DiagnosticReports/*ontho* "$out"/; }; rm -rf "$out/data/models"; exit $fail; }
 

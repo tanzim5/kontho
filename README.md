@@ -34,7 +34,7 @@ Download the setup file from [Releases](https://github.com/tanzim5/kontho/releas
 
 The Mac version is new and lives on the branch `mac`. It needs macOS 14.6 or later and Apple silicon. There is no download on the release page yet: build it (below), or take the disk image from the latest run of the "Mac" workflow on GitHub.
 
-Kontho is not signed with a paid Apple certificate, so the first time macOS refuses to open it. Go to System Settings, Privacy & Security, and choose **Open Anyway**. Kontho then shows which permissions it needs: Microphone and Accessibility. After an update macOS may ask for Accessibility again: remove Kontho from that list and add it anew.
+Kontho is not signed with a paid Apple certificate, so the first time macOS refuses to open it. Go to System Settings, Privacy & Security, and choose **Open Anyway**. Kontho then shows which permissions it needs: Microphone and Accessibility. After an update macOS may ask for Accessibility again: remove Kontho from that list and add it anew. At your first meeting it asks to listen to the sound of the Mac, and if you want pictures of shared slides, to record the screen; macOS repeats that last question now and then.
 
 ## How it works
 
