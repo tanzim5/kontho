@@ -4,6 +4,7 @@ mod audio;
 mod bar;
 mod cal;
 mod clip;
+mod common;
 mod diar;
 mod fetch;
 mod field;
@@ -13,6 +14,10 @@ mod ramble;
 mod slides;
 mod store;
 mod text;
+#[cfg(not(target_os = "macos"))]
+mod win;
+#[cfg(target_os = "macos")]
+#[path = "mac.rs"]
 mod win;
 
 /// A short diary for finding out what went wrong: when things started, stopped or failed. Never what was said or typed.
