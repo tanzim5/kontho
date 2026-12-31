@@ -11,6 +11,10 @@ switch a[1] {
 case "hold": // a modifier, by number, for so many seconds
     let m = mods.values.first { $0.0 == Int(a[2])! }!
     send(m.0, true, m.1, change: true); Thread.sleep(forTimeInterval: Double(a[3])!); send(m.0, false, [], change: true)
+case "hold2": // two modifiers, for so many seconds
+    let m = [2, 3].map { i in mods.values.first { $0.0 == Int(a[i])! }! }
+    send(m[0].0, true, m[0].1, change: true); send(m[1].0, true, [m[0].1, m[1].1], change: true); Thread.sleep(forTimeInterval: Double(a[4])!)
+    send(m[1].0, false, m[0].1, change: true); send(m[0].0, false, [], change: true)
 case "press": // modifiers, key
     var f: CGEventFlags = []; let l = a[2].split(separator: ",").compactMap { mods[String($0)] }
     for m in l { f.insert(m.1); send(m.0, true, f, change: true) }

@@ -61,16 +61,22 @@ if [ "$part" = sound ]; then
   # A pretend sound card whose loudspeaker is its microphone, so that the real recording code has something to hear.
   brew install --quiet --cask blackhole-2ch 2>&1 | tail -2; sudo killall coreaudiod; sleep 4
   system_profiler SPAudioDataType | grep -E "^ +[A-Z].*:$|Default"
-  settings '{"rev":5,"onboarded":true,"muteAudio":false,"sounds":false,"callPrompt":false}'
+  settings '{"rev":5,"onboarded":true,"mic":"BlackHole 2ch","muteAudio":false,"sounds":false,"callPrompt":false,"slides":true,"clipImages":true}'
   open --env KONTHO_DATA="$out/data" "$app" --args --hidden; sleep 12; log
   open -a TextEdit; sleep 1
-  ("$out/keys" hold 63 8 &) ; sleep 1.5; say -v Samantha "$words"; sleep 9; shot microphone
+  ("$out/keys" hold 63 8 &) ; sleep 1.5; say -a "BlackHole 2ch" -v Samantha "$words"; sleep 9; shot microphone
   check "the real microphone is heard" "$("$out/keys" read TextEdit)" "test of the voice"
-  "$out/keys" press ctrl,alt 46; sleep 4; say -v Samantha "The meeting starts now. We talk about the plan for next week."; sleep 3; shot meeting; sleep 2
+  "$out/keys" press cmd 0; ("$out/keys" hold2 63 59 6 &); sleep 1.5; say -a "BlackHole 2ch" -v Samantha "Make this upper case."; sleep 7
+  check "command mode changes the selected text" "$("$out/keys" read TextEdit | grep -c 'TEST OF THE VOICE')" "^1$"
+  if say -v '?' | grep -q bn_IN; then
+    ("$out/keys" hold 63 8 &); sleep 1.5; say -a "BlackHole 2ch" -v "$(say -v '?' | grep bn_IN | head -1 | sed 's/ *bn_IN.*//')" "আমি কাল সকালে অফিসে যাব"; sleep 8; echo "Bengali: $("$out/keys" read TextEdit)"
+  else echo "This Mac has no Bengali voice to try."; fi
+  "$out/keys" press ctrl,alt 46; sleep 4; say -a "BlackHole 2ch" -v Samantha "The meeting starts now. We talk about the plan for next week."; sleep 3; shot meeting; sleep 2
   "$out/keys" press ctrl,alt 46; sleep 6
   sqlite3 "$db" "SELECT speaker, text FROM segments"
   check "a meeting hears the others" "$(sqlite3 "$db" "SELECT text FROM segments WHERE speaker='Others'" | tr '\n' ' ')" "plan"
   check "a meeting hears you" "$(sqlite3 "$db" "SELECT text FROM segments WHERE speaker='You'" | tr '\n' ' ')" "plan"
+  find "$out/data" -name '*.jpg' | xargs ls -l; check "a picture of the screen is kept when asked for" "$(find "$out/data" -name '*.jpg' | head -1)" jpg
   pkill -x kontho; sleep 1; settings '{"rev":5,"onboarded":true,"callPrompt":false}'
   open --env KONTHO_DATA="$out/data" "$app" --args --hidden; sleep 10; open -a TextEdit; sleep 1
   muted() { osascript -e 'output muted of (get volume settings)'; }
