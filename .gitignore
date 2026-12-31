@@ -1,0 +1,8 @@
+target/
+node_modules/
+dist/
+*.log
+# made by scripts/build-llm.ps1 and scripts/get-speech.ps1
+src-tauri/llm/
+src-tauri/speech/
+*-setup.exe

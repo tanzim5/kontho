@@ -1,0 +1,17 @@
+cmake_minimum_required(VERSION 3.21)
+# The libraries hand open files to each other, so they must share one C runtime. scripts/build-llm.ps1 puts it next to them.
+set(CMAKE_POLICY_DEFAULT_CMP0091 NEW)
+set(CMAKE_MSVC_RUNTIME_LIBRARY MultiThreadedDLL)
+project(kontho_llm C CXX)
+set(CMAKE_CXX_STANDARD 17)
+foreach(o LLAMA_BUILD_COMMON LLAMA_BUILD_TESTS LLAMA_BUILD_TOOLS LLAMA_BUILD_EXAMPLES LLAMA_BUILD_SERVER LLAMA_BUILD_APP GGML_NATIVE GGML_OPENMP GGML_BUILD_TESTS GGML_BUILD_EXAMPLES)
+  set(${o} OFF CACHE BOOL "" FORCE)
+endforeach()
+# One small library per CPU generation (SSE4.2 up to AVX-512) and one for graphics cards; the right one is picked at run time.
+foreach(o BUILD_SHARED_LIBS GGML_BACKEND_DL GGML_CPU_ALL_VARIANTS GGML_VULKAN)
+  set(${o} ON CACHE BOOL "" FORCE)
+endforeach()
+set(CMAKE_RUNTIME_OUTPUT_DIRECTORY ${CMAKE_BINARY_DIR}/bin)
+add_subdirectory(../llama.cpp llama)
+add_library(kontho_llm SHARED kontho_llm.cpp)
+target_link_libraries(kontho_llm PRIVATE llama ggml)
