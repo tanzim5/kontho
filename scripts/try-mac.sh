@@ -61,13 +61,19 @@ if [ "$part" = keys ]; then
   check "the menus are its own" "$("$out/keys" menu)" "kontho"
   "$out/keys" press cmd 13; sleep 2; check "Cmd+W closes it" "$("$out/keys" front)" "^(textedit|finder)$"
   echo "after the window:"; load
+  place() { sqlite3 "$db" "SELECT json_extract(json,'$.barPlace') FROM settings"; }
+  "$out/keys" click 512 693; sleep 1; shot menu; "$out/keys" press none 126; "$out/keys" press none 36; sleep 3
+  check "the menu of the voice bar opens the window" "$("$out/keys" front)" "kontho"; "$out/keys" press cmd 13; sleep 2
+  "$out/keys" drag 512 693 90 420; sleep 2; shot left; check "the voice bar can be dragged to the left" "$(place)" "left"
+  "$out/keys" hold 63 4; sleep 4; check "and still hears" "$(tail -1 "$out/data/kontho.log")" "[1-9][0-9]* words"
+  "$out/keys" click 44 383; sleep 1; "$out/keys" press none 125; "$out/keys" press none 125; "$out/keys" press none 36; sleep 1; shot hiding; sleep 5; shot hidden
 fi
 
 if [ "$part" = sound ]; then
   # A pretend sound card whose loudspeaker is its microphone, so that the real recording code has something to hear.
   brew install --quiet --cask blackhole-2ch 2>&1 | tail -2; sudo killall coreaudiod; sleep 4
   system_profiler SPAudioDataType | grep -E "^ +[A-Z].*:$|Default"
-  settings '{"rev":5,"onboarded":true,"mic":"BlackHole 2ch","muteAudio":false,"sounds":false,"callPrompt":false,"slides":true,"clipImages":true}'
+  settings '{"rev":5,"onboarded":true,"mic":"BlackHole 2ch","barColor":"#00c6ff,#7a5cff","muteAudio":false,"sounds":false,"callPrompt":false,"slides":true,"clipImages":true}'
   open --env KONTHO_DATA="$out/data" "$app" --args --hidden; sleep 12; log
   open -a TextEdit; sleep 1
   ("$out/keys" hold 63 8 &) ; sleep 1.5; say -a "BlackHole 2ch" -v Samantha "$words"; sleep 9; shot microphone
@@ -83,7 +89,7 @@ if [ "$part" = sound ]; then
   check "a meeting hears the others" "$(sqlite3 "$db" "SELECT text FROM segments WHERE speaker='Others'" | tr '\n' ' ')" "plan"
   check "a meeting hears you" "$(sqlite3 "$db" "SELECT text FROM segments WHERE speaker='You'" | tr '\n' ' ')" "plan"
   find "$out/data" -name '*.jpg' | xargs ls -l; check "a picture of the screen is kept when asked for" "$(find "$out/data" -name '*.jpg' | head -1)" jpg
-  pkill -x kontho; sleep 1; settings '{"rev":5,"onboarded":true,"callPrompt":false,"barLook":"glow","mic":"BlackHole 2ch"}'
+  pkill -x kontho; sleep 1; settings '{"rev":5,"onboarded":true,"callPrompt":false,"barLook":"glow","barColor":"#ff5f8f,#a05bff,#3fa9ff","mic":"BlackHole 2ch"}'
   open --env KONTHO_DATA="$out/data" "$app" --args --hidden; sleep 10; open -a TextEdit; sleep 1
   muted() { osascript -e 'output muted of (get volume settings)'; }
   before=$(muted); ("$out/keys" hold 63 4 &) ; sleep 2.5; during=$(muted); shot glow; sleep 5

@@ -11,6 +11,10 @@ pub fn e<E: std::fmt::Display>(x: E) -> String { x.to_string() }
 pub fn now() -> i64 { chrono::Utc::now().timestamp_millis() }
 pub fn new_id() -> String { uuid::Uuid::new_v4().to_string() }
 
+#[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
+#[serde(default)]
+pub struct Rewrite { pub id: String, pub name: String, pub prompt: String, pub keys: String }
+
 #[derive(Serialize, Deserialize, Clone, Debug)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
@@ -75,7 +79,17 @@ pub struct Settings {
     pub clip_ignore: Vec<String>,
     pub polish: BTreeMap<String, bool>,
     pub polish_custom: String,
+    /// The user's own rewrites of selected text, each with a shortcut
+    pub rewrites: Vec<Rewrite>,
     pub auto_polish: bool,
+}
+
+/// Turns loose thoughts into a request an AI can work with.
+const PROMPT: &str = "Rewrite this rough spoken idea as a clear prompt for an AI assistant. Begin with the goal in one sentence. Then give the context, the requirements as bullet points, and what the answer should look like. Keep every detail, add nothing that was not said, and do not answer the prompt yourself.";
+
+impl Settings {
+    /// Every shortcut in use: the built-in ones, and those of the user's own rewrites as "rewrite:<id>".
+    pub fn keys(&self) -> BTreeMap<String, String> { let mut m = self.shortcuts.clone(); m.extend(self.rewrites.iter().filter(|r| !r.keys.is_empty()).map(|r| (format!("rewrite:{}", r.id), r.keys.clone()))); m }
 }
 
 fn map<V: Clone>(x: &[(&str, V)]) -> BTreeMap<String, V> { x.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
@@ -133,6 +147,7 @@ impl Default for Settings {
             polish: map(&[("Make more concise", true), ("Maintain your tone", true), ("Reword for clarity", true),
                 ("Reorder for readability", true), ("Add structure for readability", false), ("Refine phrasing for impact", false)]),
             polish_custom: String::new(), auto_polish: false,
+            rewrites: vec![Rewrite { id: s("prompt"), name: s("Prompt for an AI"), keys: s(if cfg!(target_os = "macos") { "Ctrl+Option+2" } else { "Alt+Win+2" }), prompt: s(PROMPT) }],
         }
     }
 }
@@ -320,6 +335,33 @@ impl Store {
     pub fn slides_dir(&self, m: &str) -> Res<PathBuf> { uuid::Uuid::parse_str(m).map_err(e)?; Ok(self.dir.join("slides").join(m)) }
     pub fn meetings(&self) -> Res<Vec<Value>> {
         self.rows("SELECT m.id,m.title,m.started,m.ended,m.summary<>'' AS summarised,(SELECT COUNT(*) FROM segments s WHERE s.meeting=m.id) AS lines FROM meetings m ORDER BY started DESC", [])
+    }
+    /// Lines, notes and summaries of every meeting that contain these words.
+    pub fn search_meetings(&self, q: &str) -> Res<Vec<Value>> {
+        let like = format!("%{}%", q.trim().replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_"));
+        self.rows("SELECT m.id,m.title,m.started,s.speaker,s.start,s.text FROM segments s JOIN meetings m ON m.id=s.meeting WHERE s.text LIKE ?1 ESCAPE '\\' UNION ALL SELECT id,title,started,NULL,NULL,CASE WHEN summary LIKE ?1 ESCAPE '\\' THEN summary WHEN notes LIKE ?1 ESCAPE '\\' THEN notes ELSE '' END FROM meetings WHERE title LIKE ?1 ESCAPE '\\' OR notes LIKE ?1 ESCAPE '\\' OR summary LIKE ?1 ESCAPE '\\' ORDER BY 3 DESC, 5 LIMIT 80", [like])
+    }
+    /// What the meetings hold about a question, as text for the AI writer: the passages that share the most words with it, newest first among equals.
+    pub fn about(&self, question: &str, room: usize) -> Res<String> {
+        const SMALL: &[&str] = &["the", "and", "what", "who", "did", "was", "were", "are", "for", "that", "this", "with", "about", "when", "where", "how", "say", "said", "meeting", "meetings", "does", "have", "had", "our", "you", "they", "from"];
+        let split = |t: &str| -> Vec<String> { t.to_lowercase().split(|c: char| c.is_whitespace() || c.is_ascii_punctuation() || matches!(c, '।' | '“' | '”' | '’')).filter(|w| w.chars().count() > 2 && !SMALL.contains(w)).map(Into::into).collect() };
+        let words = split(question);
+        let score = |t: &str| { let l = t.to_lowercase(); words.iter().filter(|w| { let stem: String = w.chars().take(if w.chars().count() > 5 { w.chars().count() - 2 } else { 9 }).collect(); l.contains(&stem) }).count() };
+        let mut found: Vec<(usize, i64, String)> = vec![];
+        for (age, m) in self.meetings()?.iter().enumerate().take(200) {
+            let m = self.meeting(m["id"].as_str().unwrap_or(""))?;
+            let (get, started) = (|k: &str| m[k].as_str().unwrap_or("").to_string(), m["started"].as_i64().unwrap_or(0));
+            let day = chrono::DateTime::from_timestamp_millis(started).map(|d| d.with_timezone(&chrono::Local).format("%e %B %Y").to_string()).unwrap_or_default();
+            let (head, base) = (format!("[{}, {}]", get("title"), day.trim()), score(&get("title")));
+            for t in [get("summary"), get("notes")] { if !t.trim().is_empty() { let t: String = t.chars().take(1500).collect(); found.push((base + score(&t) + usize::from(age < 2), started, format!("{head}\n{t}"))) } }
+            let lines: Vec<String> = m["segments"].as_array().unwrap().iter().map(|s| format!("{}: {}", s["speaker"].as_str().unwrap_or(""), s["text"].as_str().unwrap_or(""))).collect();
+            for part in lines.chunks(6) { let t = part.join("\n"); let n = score(&t); if n > 0 { found.push((base + n, started, format!("{head}\n{t}"))) } }
+        }
+        found.retain(|x| x.0 > 0);
+        found.sort_by_key(|x| (std::cmp::Reverse(x.0), std::cmp::Reverse(x.1)));
+        let mut out = String::new();
+        for (_, _, t) in found { if out.len() + t.len() > room { continue } out += &t; out += "\n\n"; }
+        Ok(out)
     }
     pub fn meeting(&self, id: &str) -> Res<Value> {
         let mut m = self.rows("SELECT * FROM meetings WHERE id=?1", [id])?.pop().ok_or("That meeting no longer exists.")?;

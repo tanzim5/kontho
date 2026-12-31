@@ -1,50 +1,82 @@
-<img src="docs/icon.svg" width="96" alt="">
+<div align="center">
 
-# Kontho
+<img src="docs/icon.svg" width="112" alt="Kontho icon">
 
-Voice dictation for Windows that runs entirely on your computer. Hold **Ctrl + Win**, speak, let go: the words are typed wherever your cursor is. English and Bengali work right after installing.
+# Kontho (কণ্ঠ)
 
-**[Download for Windows](https://github.com/tanzim5/kontho/releases/latest)** · [Privacy policy](PRIVACY.md) · made by [@tanzim31](https://x.com/tanzim31)
+**Speak, and it's typed. In any app, on your own PC.**
 
-It also keeps a searchable clipboard history, takes meeting notes that tell speakers apart, and can rewrite or summarise text with its own language model. No account, no server, no other program.
+Free voice dictation for Windows, running on Telegram's [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR).<br>
+English and Bengali (বাংলা) work right after installing. More languages are one click away.
 
-![The voice bar: thin waves follow your voice while the words appear above it](docs/wave.webp)
+### [Download for Windows](https://github.com/tanzim5/kontho/releases/latest)
 
-The waves move with your voice, and the words appear as you say them. How loud your microphone is doesn't matter: the bar adjusts to it.
+Windows 10 or 11, 64-bit · no account · no server · open source
 
-![The main window](docs/home.png)
+<br>
+
+<img src="docs/wave.webp" width="720" alt="The voice bar: thin waves in flowing colours follow your voice while the words appear above it">
+
+</div>
+
+Hold **Ctrl + Win**, speak, let go. The words land where your cursor is. The waves move with your voice, and the words show up while you are still talking.
+
+<br>
+
+<div align="center">
 
 ## Make it yours
 
-The voice bar has a second look, **Glow**. At rest it is one calm colour; when you speak, soft light comes up around it. Both looks come in any colour, and the app has six themes, light and dark.
+Two looks, **Wave** and **Glow**. Any colour, or a soft gradient of two or three that flows as you speak.<br>
+Pick one, mix your own, or press *Surprise me*.
 
-![The Glow look in four colours](docs/glow.webp)
+<img src="docs/glow.webp" width="720" alt="Wave and Glow in one colour and in gradients">
 
-![Choosing the look, colours and theme](docs/looks.png)
+<img src="docs/looks.png" width="820" alt="Settings: the look, colours, gradients and theme">
 
-When you finish speaking, Kontho types the words, only copies them so that you can paste them yourself, or does both (Settings, Dictation).
+</div>
+
+## What it does
+
+| Function | What you get |
+|---|---|
+| **Dictation in any app** | Hold a key or go hands-free. Whispering works too. |
+| **Clean text** | Takes out "um", rambling and repeats. Handles "scratch that", "new line", spoken lists and marks said by name. |
+| **Your words** | A dictionary that learns names from your corrections, and snippets: say "my address" and the whole address is typed. |
+| **The right tone** | Formal, casual, very casual or excited, chosen by the app you are in. |
+| **Voice commands** | Select text, hold Ctrl+Alt+Win and say what to do with it. |
+| **Your own rewrites** | Write an instruction, give it a shortcut, use it on selected text anywhere. |
+| **Meeting notes** | Records both sides of a call, tells speakers apart, works with your calendar. Search every meeting, or ask a question about them. |
+| **Clipboard history** | Everything you copied, searchable, with pins and groups. |
+| **And also** | Scratchpad, history with search, your statistics, focus time, spoken file names in VS Code and Cursor. |
+
+Rewriting, summaries and questions use the optional [AI writer](#the-ai-writer). It runs on your PC as well.
+
+<div align="center">
+<img src="docs/home.png" width="820" alt="The main window with things that were said">
+</div>
+
+## Private by design
+
+Your voice, your words and your meetings stay on your computer. Recordings are thrown away once they are typed, unless you choose to keep them. Kontho only goes online for models you choose to download and calendar addresses you add yourself. The whole [privacy policy](PRIVACY.md) is one page.
 
 ## Install
 
-You need 64-bit Windows 10 or 11. No graphics card is needed: Kontho uses what your processor offers, down to plain SSE2. The voice bar is drawn by the processor too, in both looks.
+1. Download the setup file from [Releases](https://github.com/tanzim5/kontho/releases/latest) and open it. It installs for your user only and asks for no administrator rights.
+2. The file is not signed with a paid certificate, so Windows may say "Windows protected your PC". If you got it from this page, choose **More info**, then **Run anyway**. The SHA-256 sum of the file is on the release page.
+3. Kontho opens and asks which languages you speak and how it should look. Then try it right there.
 
-Download the setup file from [Releases](https://github.com/tanzim5/kontho/releases/latest) and open it. It installs for your user only and asks for no administrator rights. The file is not signed with a paid certificate, so Windows may say "Windows protected your PC". If you got it from this page, choose **More info**, then **Run anyway**. The SHA-256 sum of the file is on the release page.
+<div align="center">
+<img src="docs/welcome.png" width="720" alt="The welcome page: choosing languages">
+</div>
+
+You need 64-bit Windows 10 or 11 and about 200 MB of space. No graphics card is needed: Kontho uses what your processor offers, down to plain SSE2. The windows of the app use Microsoft's WebView2, which Windows 11 and most Windows 10 PCs already have; if it is missing, setup fetches it from Microsoft once.
 
 ### On a Mac
 
 The Mac version is new and lives on the branch `mac`. It needs macOS 14.6 or later and Apple silicon. There is no download on the release page yet: build it (below), or take the disk image from the latest run of the "Mac" workflow on GitHub.
 
 Kontho is not signed with a paid Apple certificate, so the first time macOS refuses to open it. Go to System Settings, Privacy & Security, and choose **Open Anyway**. Kontho then shows which permissions it needs: Microphone and Accessibility. After an update macOS may ask for Accessibility again: remove Kontho from that list and add it anew. At your first meeting it asks to listen to the sound of the Mac, and if you want pictures of shared slides, to record the screen; macOS repeats that last question now and then.
-
-## How it works
-
-- Kontho is written in Rust. The voice bar, which is always there, is a small native window that draws itself; it needs no browser, and its clock stops when nothing moves. Only the main window and the clipboard popup are web pages, and they exist only while you use them.
-- After ten minutes without dictation the speech models are put away too, and Kontho rests in about 15 MB of memory. They are back within a second when you speak.
-- Speech recognition is [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR), linked into the app as native Rust. English and Bengali come in the installer; the other languages are optional downloads.
-- Rambling is taken out by a 32 KB model of Kontho's own plus rules, in under a millisecond. English for now.
-- The language model ("AI writer") is optional and runs inside Kontho, on the graphics card (Vulkan, or Metal on a Mac) if it has room and otherwise on the processor. The helper process that holds it closes after five idle minutes, which frees the memory.
-
-Kontho goes online only for: models you choose to download (more speech languages 30 to 40 MB each, language model 1.3 or 2.7 GB, speaker model 29 MB; all checked against fixed SHA-256 sums) and calendar addresses you add yourself.
 
 ## Use
 
@@ -56,11 +88,14 @@ Kontho goes online only for: models you choose to download (more speech language
 | Hold Ctrl+Alt+Win | Say what to do with the selected text |
 | Alt+Shift+Z / Alt+Shift+X | Paste / copy the last transcript |
 | Alt+Win+1 | Polish selected text |
+| Alt+Win+2 | Turn selected text into a prompt for an AI; add your own in Settings, AI writer |
 | Alt+Win+S | Scratchpad |
 | Alt+Win+M | Start or stop meeting notes |
 | Alt+Win+V | Clipboard history |
 
-All of them can be changed in Settings. On a Mac they are:
+All of them can be changed in Settings. Drag the voice bar to move it to another edge of the screen, or right-click it to hide it for an hour.
+
+On a Mac they are:
 
 | Keys | What happens |
 |---|---|
@@ -70,6 +105,7 @@ All of them can be changed in Settings. On a Mac they are:
 | Hold Fn+Ctrl | Say what to do with the selected text |
 | Ctrl+Cmd+V / Ctrl+Cmd+C | Paste / copy the last transcript |
 | Ctrl+Option+1 | Polish selected text |
+| Ctrl+Option+2 | Turn selected text into a prompt for an AI |
 | Ctrl+Option+S | Scratchpad |
 | Ctrl+Option+M | Start or stop meeting notes |
 | Ctrl+Option+V | Clipboard history |
@@ -89,7 +125,17 @@ Two sizes of an open model by Alibaba, in the form Unsloth publishes on Hugging 
 | Full writer | [Qwen3.5 4B](https://huggingface.co/unsloth/Qwen3.5-4B-GGUF) | 2.7 GB |
 | Light writer (English only) | [Qwen3.5 2B](https://huggingface.co/unsloth/Qwen3.5-2B-GGUF) | 1.3 GB |
 
-It adds meeting summaries, free-form rewriting of selected text, and the best clean-up. Dictation, the clipboard and meeting transcripts work without it.
+It adds meeting summaries, questions about your meetings, free-form rewriting of selected text, your own rewrites, and the best clean-up. Dictation, the clipboard and meeting transcripts work without it.
+
+## How it works
+
+- Kontho is written in Rust. The voice bar, which is always there, is a small native window that draws itself; it needs no browser, and its clock stops when nothing moves. Only the main window and the clipboard popup are web pages, and they exist only while you use them.
+- After three minutes without dictation the speech models are put away too, and Kontho rests in about 15 MB of memory. They are back within a second when you speak.
+- Speech recognition is [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR), linked into the app as native Rust. English and Bengali come in the installer; the other languages are optional downloads.
+- Rambling is taken out by a 32 KB model of Kontho's own plus rules, in under a millisecond. English for now.
+- The language model ("AI writer") is optional and runs inside Kontho, on the graphics card (Vulkan) if it has room and otherwise on the processor. The helper process that holds it closes after five idle minutes, which frees the memory.
+
+Kontho goes online only for: models you choose to download (more speech languages 30 to 40 MB each, language model 1.3 or 2.7 GB, speaker model 29 MB; all checked against fixed SHA-256 sums) and calendar addresses you add yourself.
 
 ## Build
 
@@ -144,3 +190,17 @@ If something doesn't work, `%APPDATA%\app.kontho.desktop\kontho.log` (on a Mac `
 ## Licence
 
 [Apache 2.0](LICENSE). Work by others that Kontho builds on is listed in [NOTICE.md](NOTICE.md).
+
+Kontho is an independent project. It is not made or endorsed by Telegram.
+
+<br>
+
+<div align="center">
+
+<img src="docs/icon.svg" width="48" alt="">
+
+**Kontho (কণ্ঠ)** is made by Tanzim.
+
+Follow on X (Twitter): **[@tanzim31](https://x.com/tanzim31)**
+
+</div>

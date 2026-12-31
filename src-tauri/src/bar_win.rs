@@ -9,11 +9,15 @@ use windows::Win32::Foundation::{SIZE as CSIZE, *};
 use windows::Win32::Graphics::Direct2D::{Common::*, *};
 use windows::Win32::Graphics::{DirectWrite::*, Dwm::DwmFlush, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*};
 use windows::Win32::UI::HiDpi::*;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows_numerics::Vector2;
 
 /// Text that is ready to draw: `w` with the space at its end, `ink` without
 pub struct Words { l: IDWriteTextLayout, pub w: f32, pub ink: f32, pub h: f32 }
+
+/// What the waves are drawn with: one colour, or a gradient
+pub struct Dye(ID2D1Brush);
 
 /// A picture in memory, 0xAARRGGBB with the colours already multiplied by the opacity. Positions are in css pixels.
 pub struct Canvas {
@@ -91,6 +95,21 @@ impl Canvas {
         ink(&self.brush, c, a);
         unsafe { self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }, radiusX: r, radiusY: r }, &self.brush) }
     }
+    /// The colour for `pills` and `trace`, to be used at once: the middle one, or with `flow` (left, wide) all three from left to right and back again, for ever.
+    pub fn dye(&self, c: [Rgb; 3], a: f32, flow: Option<(f32, f32)>) -> Dye {
+        let flowing = |(l, wide): (f32, f32)| -> windows::core::Result<ID2D1Brush> {
+            let v = [0, 1, 2].map(|i| D2D1_GRADIENT_STOP { position: i as f32 / 2.0, color: D2D1_COLOR_F { r: c[i][0], g: c[i][1], b: c[i][2], a } });
+            unsafe { self.target.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(l, 0.0), endPoint: pt(l + wide, 0.0) }, None, &self.target.CreateGradientStopCollection(&v, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_MIRROR)?)?.cast() }
+        };
+        if let Some(Ok(b)) = flow.map(flowing) { return Dye(b) }
+        ink(&self.brush, c[1], a);
+        Dye(self.brush.clone().into())
+    }
+    /// Boxes with round ends
+    pub fn pills(&self, all: &[[f32; 4]], d: &Dye) {
+        for &[x, y, w, h] in all { let r = w.min(h) / 2.0; unsafe { self.target.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }, radiusX: r, radiusY: r }, &d.0) } }
+    }
+    pub fn trace(&self, p: &[(f32, f32)], d: &Dye, wide: f32) { for q in p.windows(2) { unsafe { self.target.DrawLine(pt(q[0].0, q[0].1), pt(q[1].0, q[1].1), &d.0, wide, &self.stroke) } } }
     pub fn dot(&self, x: f32, y: f32, r: f32, c: Rgb, a: f32) { ink(&self.brush, c, a); unsafe { self.target.FillEllipse(&D2D1_ELLIPSE { point: pt(x, y), radiusX: r, radiusY: r }, &self.brush) } }
     pub fn lines(&self, p: &[(f32, f32)], c: Rgb, a: f32, wide: f32) { ink(&self.brush, c, a); for q in p.windows(2) { unsafe { self.target.DrawLine(pt(q[0].0, q[0].1), pt(q[1].0, q[1].1), &self.brush, wide, &self.stroke) } } }
     /// Text with its top left corner here. `fresh`: from this letter (UTF-16) on it is drawn with an opacity of its own.
@@ -116,8 +135,10 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     let at = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
     match m {
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize), // clicking the bar must not take the cursor out of the document
-        WM_LBUTTONDOWN => ev(Ev::Down(at().0, at().1)),
-        WM_LBUTTONUP => ev(Ev::Up(at().0, at().1)),
+        WM_LBUTTONDOWN => { SetCapture(h); ev(Ev::Down(at().0, at().1)) }
+        WM_LBUTTONUP => { let _ = ReleaseCapture(); ev(Ev::Up(at().0, at().1)) }
+        WM_MOUSEMOVE => if wp.0 & 1 != 0 { ev(Ev::Pull(at().0, at().1)) },
+        WM_RBUTTONUP => ev(Ev::Menu),
         WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => ev(Ev::Moved),
         WM_SETCURSOR => { let _ = SetCursor(LoadCursorW(None, IDC_HAND).ok()); return LRESULT(1) }
         WM_CLOSE => return LRESULT(0),
@@ -166,12 +187,27 @@ impl Window {
         let t = Instant::now();
         loop { if unsafe { DwmFlush() }.is_err() || t.elapsed() < Duration::from_micros(300) { std::thread::sleep(Duration::from_millis(12)); } if last.elapsed() > Duration::from_micros(10_500) { break } }
     }
+    /// Waits for one picture of the screen.
+    pub fn beat(&self) { if unsafe { DwmFlush() }.is_err() { std::thread::sleep(Duration::from_millis(12)) } }
+    /// Shows a menu at the mouse and waits for the answer. The app that was in front gets the keyboard back afterwards.
+    pub fn menu(&self, items: &[&str]) -> Option<usize> {
+        unsafe {
+            let m = CreatePopupMenu().ok()?;
+            for (i, t) in items.iter().enumerate() { let _ = AppendMenuW(m, MF_STRING, i + 1, &windows::core::HSTRING::from(*t)); }
+            let (c, front, real) = (crate::win::cursor(), GetForegroundWindow(), crate::win::dry().is_none());
+            if real { let _ = SetForegroundWindow(self.0); } // else a click elsewhere would not close it
+            let n = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_CENTERALIGN, c.0, c.1, None, self.0, None).0;
+            let _ = DestroyMenu(m);
+            if real && !front.is_invalid() { let _ = SetForegroundWindow(front); }
+            (n as usize).checked_sub(1)
+        }
+    }
     /// Sleeps until something happens, or this many milliseconds.
     pub fn rest(&self, ms: u32) { unsafe { MsgWaitForMultipleObjectsEx(None, ms, QS_ALLINPUT, MWMO_INPUTAVAILABLE); } }
-    /// The screen that has this point
-    pub fn screen(&self, at: (i32, i32)) -> Option<Screen> {
+    /// The screen that has this point; if none has it the nearest, or else the main one
+    pub fn screen(&self, at: (i32, i32), nearest: bool) -> Option<Screen> {
         unsafe {
-            let m = MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTOPRIMARY);
+            let m = MonitorFromPoint(POINT { x: at.0, y: at.1 }, if nearest { MONITOR_DEFAULTTONEAREST } else { MONITOR_DEFAULTTOPRIMARY });
             let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
             if !GetMonitorInfoW(m, &mut i).as_bool() { return None }
             let (mut dx, mut dy) = (96, 96);

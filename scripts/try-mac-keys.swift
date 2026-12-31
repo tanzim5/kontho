@@ -20,6 +20,15 @@ case "press": // modifiers, key
     for m in l { f.insert(m.1); send(m.0, true, f, change: true) }
     send(Int(a[3])!, true, f); send(Int(a[3])!, false, f)
     for m in l.reversed() { f.remove(m.1); send(m.0, false, f, change: true) }
+case "click", "drag": // the other button at x y; or the left one from x y to x y
+    let n = a.dropFirst(2).map { Double($0)! }, from = CGPoint(x: n[0], y: n[1])
+    func mouse(_ t: CGEventType, _ p: CGPoint, _ b: CGMouseButton) { CGEvent(mouseEventSource: CGEventSource(stateID: .hidSystemState), mouseType: t, mouseCursorPosition: p, mouseButton: b)?.post(tap: .cghidEventTap); usleep(25_000) }
+    mouse(.mouseMoved, CGPoint(x: from.x + 9, y: from.y), .left); mouse(.mouseMoved, from, .left); Thread.sleep(forTimeInterval: 0.9)
+    if a[1] == "click" { mouse(.rightMouseDown, from, .right); mouse(.rightMouseUp, from, .right) } else {
+        mouse(.leftMouseDown, from, .left)
+        for i in 1...30 { let t = Double(i) / 30; mouse(.leftMouseDragged, CGPoint(x: from.x + (n[2] - from.x) * t, y: from.y + (n[3] - from.y) * t), .left) }
+        mouse(.leftMouseUp, CGPoint(x: n[2], y: n[3]), .left)
+    }
 case "read":
     guard AXIsProcessTrusted() else { print("not trusted"); exit(1) }
     guard let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == a[2] }) else { print("not running"); exit(1) }

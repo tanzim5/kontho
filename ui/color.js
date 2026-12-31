@@ -16,10 +16,25 @@ export function lch(hex) {
   return [.2104542553 * l + .793617785 * m - .0040720468 * s, Math.hypot(A, B), (Math.atan2(B, A) * 180 / Math.PI + 360) % 360];
 }
 export const isColor = x => /^#[0-9a-f]{6}$/i.test(x ?? '');
+const css = v => `rgb(${v.map(x => Math.round(x * 255)).join(' ')})`;
 /** The same colour, light enough to read on the dark bar */
-export const onDark = hex => { const [, c, h] = lch(hex); return `rgb(${rgb([.8, Math.min(c, .13), h]).map(v => Math.round(v * 255)).join(' ')})`; };
+export const onDark = hex => { const [, c, h] = lch(hex); return css(rgb([.8, Math.min(c, .13), h])); };
 /** Themes of the app: name and main colour. The rest of each palette is in base.css. */
 export const THEMES = { ocean: ['Ocean', '#2f6bff'], forest: ['Forest', '#1f9d63'], plum: ['Plum', '#8b5cf6'], rose: ['Rose', '#e8467c'], paper: ['Paper', '#c4593a'], graphite: ['Graphite', '#8a8f98'] };
+/** Ready-made gradients for the voice bar: two or three colours, from left to right */
+export const FLOWS = [['#00c6ff,#7a5cff', 'Lagoon'], ['#ff5f6d,#ffb347', 'Sunrise'], ['#12d8a0,#3a8bff', 'Reef'], ['#5b7cff,#ff5fc4', 'Dusk'], ['#ff5f8f,#a05bff,#3fa9ff', 'Aurora'], ['#ffb03a,#ff4f86,#8b5cf6', 'Sunset'], ['#2ee6a6,#2fb8ff,#8b5cf6', 'Northern lights'], ['#ff7ac6,#ffd36e,#6ee7d8', 'Candy']];
+/** The colours of the voice bar: one, two or three */
+export const colors = s => { const v = (s.barColor ?? '').split(',').filter(isColor).slice(0, 3); return v.length ? v : [(THEMES[s.accent] ?? THEMES.ocean)[1]]; };
+/** `n` steps through those colours, as they look on the dark bar. The bar itself does the same in bar.rs. */
+export function ramp(list, n = 49) {
+  const p = list.map(lch).map(([, c, h]) => [Math.min(c, .2), h * Math.PI / 180]).map(([c, h]) => [c * Math.cos(h), c * Math.sin(h)]);
+  return Array.from({ length: n }, (_, i) => { const x = i / (n - 1) * (p.length - 1), k = Math.min(x | 0, Math.max(0, p.length - 2)), a = p[k], b = p[k + 1] ?? a, [u, v] = [0, 1].map(j => a[j] + (b[j] - a[j]) * (x - k)); return css(rgb([.74, Math.hypot(u, v), Math.atan2(v, u) * 180 / Math.PI])); });
+}
+/** A gradient nobody has seen before: neighbouring hues, so that the middle never turns grey */
+export function surprise() {
+  const step = (40 + Math.random() * 65) * (Math.random() < .5 ? -1 : 1), h = Math.random() * 360;
+  return Array.from({ length: Math.random() < .5 ? 2 : 3 }, (_, i) => '#' + rgb([.66 + Math.random() * .12, .19, h + i * step]).map(v => Math.round(v * 255).toString(16).padStart(2, '0')).join('')).join(',');
+}
 export const PILLS = [['', 'Same as the theme'], ['#19c8a6', 'Mint'], ['#8b5cf6', 'Violet'], ['#ff4f86', 'Rose'], ['#ff7a2f', 'Ember'], ['#f2b705', 'Gold'], ['#c9ced8', 'Silver']];
 /** Puts the chosen theme on a window */
 export function dress(s) {

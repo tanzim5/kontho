@@ -5,12 +5,12 @@ use super::{Ev, Rect, Rgb, Screen, SIZE};
 use crate::store::Res;
 use objc2::rc::{autoreleasepool, Retained};
 use objc2::runtime::AnyObject;
-use objc2::{define_class, msg_send, MainThreadMarker, MainThreadOnly};
+use objc2::{define_class, msg_send, sel, MainThreadMarker, MainThreadOnly};
 use objc2_app_kit::*;
 use objc2_core_foundation::*;
 use objc2_core_graphics::*;
 use objc2_core_text::*;
-use objc2_foundation::NSRect;
+use objc2_foundation::{NSRect, NSString};
 use objc2_quartz_core::{CALayer, CATransaction};
 use parking_lot::Mutex;
 use std::cell::{Cell, RefCell};
@@ -21,6 +21,9 @@ use std::time::{Duration, Instant};
 
 /// Text that is ready to draw: `w` with the space at its end, `ink` without
 pub struct Words { lines: Vec<CFRetained<CTLine>>, high: f64, base: f64, pub w: f32, pub ink: f32, pub h: f32 }
+
+/// What the waves are drawn with: one colour, or a gradient with the place where it starts and the width of the three colours
+pub struct Dye { c: Rgb, a: f32, flow: Option<(CFRetained<CGGradient>, f32, f32)> }
 
 /// A picture in memory, 0xAARRGGBB with the colours already multiplied by the opacity. Positions are in css pixels.
 pub struct Canvas { pub size: (i32, i32), pub scale: f32, bits: Vec<u32>, c: CFRetained<CGContext>, font: Option<CFRetained<CTFontDescriptor>> }
@@ -104,6 +107,41 @@ impl Canvas {
         CGContext::add_path(Some(&self.c), Some(&*unsafe { CGPath::with_rounded_rect(rect(x, y, w, h), r, r, null()) }));
         CGContext::fill_path(Some(&self.c));
     }
+    /// The colour for `pills` and `trace`: the middle one, or with `flow` (left, wide) all three from left to right and back again, for ever.
+    pub fn dye(&self, c: [Rgb; 3], a: f32, flow: Option<(f32, f32)>) -> Dye {
+        let flow = flow.and_then(|(l, wide)| {
+            // There, back and there again: the gradient never starts more than two widths to the left of what is drawn.
+            let (v, at) = ([0, 1, 2, 1, 0, 1, 2].map(|i: usize| [c[i][0], c[i][1], c[i][2], a].map(|v| v as f64)), [0.0, 1.0, 2.0, 3.0, 4.0, 5.0, 6.0].map(|v| v / 6.0));
+            Some((unsafe { CGGradient::with_color_components(CGColorSpace::new_device_rgb().as_deref(), v.as_ptr() as _, at.as_ptr(), 7) }?, l, wide))
+        });
+        Dye { c: c[1], a, flow }
+    }
+    /// Fills what has been outlined.
+    fn fill(&self, d: &Dye) {
+        let g = Some(&*self.c);
+        let Some((colours, l, wide)) = &d.flow else { self.ink(d.c, d.a); return CGContext::fill_path(g) };
+        CGContext::save_g_state(g);
+        CGContext::clip(g);
+        CGContext::draw_linear_gradient(g, Some(colours), CGPoint::new(*l as f64, 0.0), CGPoint::new((l + 3.0 * wide) as f64, 0.0), CGGradientDrawingOptions::DrawsBeforeStartLocation | CGGradientDrawingOptions::DrawsAfterEndLocation);
+        CGContext::restore_g_state(g);
+    }
+    /// Boxes with round ends
+    pub fn pills(&self, all: &[[f32; 4]], d: &Dye) {
+        let all = all.iter().filter(|b| b[2] > 0.0 && b[3] > 0.0);
+        if all.clone().next().is_none() { return }
+        CGContext::begin_path(Some(&self.c));
+        for &[x, y, w, h] in all { let r = w.min(h) as f64 / 2.0; CGContext::add_path(Some(&self.c), Some(&*unsafe { CGPath::with_rounded_rect(rect(x, y, w, h), r, r, null()) })); }
+        self.fill(d);
+    }
+    pub fn trace(&self, p: &[(f32, f32)], d: &Dye, wide: f32) {
+        let g = Some(&*self.c);
+        CGContext::begin_path(g);
+        for (i, q) in p.iter().enumerate() { if i == 0 { CGContext::move_to_point(g, q.0 as f64, q.1 as f64) } else { CGContext::add_line_to_point(g, q.0 as f64, q.1 as f64) } }
+        CGContext::set_line_width(g, wide as f64);
+        CGContext::set_line_join(g, CGLineJoin::Round);
+        CGContext::replace_path_with_stroked_path(g);
+        self.fill(d);
+    }
     pub fn dot(&self, x: f32, y: f32, r: f32, c: Rgb, a: f32) { self.ink(c, a); CGContext::fill_ellipse_in_rect(Some(&self.c), rect(x - r, y - r, r * 2.0, r * 2.0)); }
     pub fn lines(&self, p: &[(f32, f32)], c: Rgb, a: f32, wide: f32) {
         let g = Some(&*self.c);
@@ -165,9 +203,18 @@ define_class!(
     struct BarView;
     impl BarView {
         #[unsafe(method(mouseDown:))]
-        fn mouse_down(&self, e: &NSEvent) { let p = e.locationInWindow(); tell(Ev::Down(p.x as f32, SIZE.1 - p.y as f32)) }
+        fn mouse_down(&self, e: &NSEvent) {
+            if e.modifierFlags().contains(NSEventModifierFlags::Control) { return tell(Ev::Menu) } // the same as the other button
+            let p = e.locationInWindow(); tell(Ev::Down(p.x as f32, SIZE.1 - p.y as f32))
+        }
         #[unsafe(method(mouseUp:))]
         fn mouse_up(&self, e: &NSEvent) { let p = e.locationInWindow(); tell(Ev::Up(p.x as f32, SIZE.1 - p.y as f32)) }
+        #[unsafe(method(mouseDragged:))]
+        fn mouse_dragged(&self, e: &NSEvent) { let p = e.locationInWindow(); tell(Ev::Pull(p.x as f32, SIZE.1 - p.y as f32)) }
+        #[unsafe(method(rightMouseDown:))]
+        fn right_down(&self, _: &NSEvent) { tell(Ev::Menu) }
+        #[unsafe(method(pick:))]
+        fn pick(&self, i: &NSMenuItem) { tell(Ev::Chosen(i.tag() as usize)) }
         #[unsafe(method(acceptsFirstMouse:))]
         fn first_mouse(&self, _: Option<&NSEvent>) -> bool { true }
         #[unsafe(method(resetCursorRects))]
@@ -238,13 +285,35 @@ impl Window {
     pub fn show(&self, on: bool) { with_panel(move |p, _| if on { p.orderFrontRegardless() } else { p.orderOut(None) }) }
     /// Waits until the next picture is due: 60 a second.
     pub fn next_frame(&self, last: Instant) { std::thread::sleep(Duration::from_micros(16_600).saturating_sub(last.elapsed())) }
+    /// Waits for one picture of the screen.
+    pub fn beat(&self) { std::thread::sleep(Duration::from_millis(16)) }
+    /// Shows a menu at the mouse. The answer comes later, as an event.
+    pub fn menu(&self, items: &[&str]) -> Option<usize> {
+        let items: Vec<String> = items.iter().map(|t| t.to_string()).collect();
+        let open = block2::RcBlock::new(move || if let Some(m) = MainThreadMarker::new() { autoreleasepool(|_| {
+            let Some(v) = PANEL.with_borrow(|p| p.as_ref().and_then(|p| p.0.contentView())) else { return };
+            let menu = NSMenu::new(m);
+            for (n, t) in items.iter().enumerate() {
+                let i = unsafe { NSMenuItem::initWithTitle_action_keyEquivalent(NSMenuItem::alloc(m), &NSString::from_str(t), Some(sel!(pick:)), &NSString::new()) };
+                unsafe { i.setTarget(Some(&v)) };
+                i.setTag(n as isize);
+                menu.addItem(&i);
+            }
+            let (at, size) = (NSEvent::mouseLocation(), menu.size());
+            menu.popUpMenuPositioningItem_atLocation_inView(None, CGPoint::new(at.x - size.width / 2.0, at.y + size.height), None); // above the mouse
+        }) });
+        // Not through the main queue: that would stand still for as long as the menu is open.
+        if let Some(l) = CFRunLoop::main() { unsafe { l.perform_block(kCFRunLoopDefaultMode.map(|k| k.as_ref()), Some(&open)) }; l.wake_up(); }
+        None
+    }
     /// Sleeps until something happens, or this many milliseconds.
     pub fn rest(&self, ms: u32) { std::thread::park_timeout(Duration::from_millis(ms as u64)) }
-    /// The screen that has this point. The main thread is asked to have another look, for the next time: the Dock may have moved.
-    pub fn screen(&self, at: (i32, i32)) -> Option<Screen> {
+    /// The screen that has this point; if none has it the nearest, or else the main one. The main thread is asked to have another look, for the next time: the Dock may have moved.
+    pub fn screen(&self, at: (i32, i32), nearest: bool) -> Option<Screen> {
         let mut d = DESK.lock();
         if !d.looking { d.looking = true; on_main(look_at_screens); }
-        let s = d.screens.iter().find(|s| at.0 >= s.all[0] && at.0 < s.all[2] && at.1 >= s.all[1] && at.1 < s.all[3]).or(d.screens.first())?;
+        let far = |s: &Place| ((s.all[0] - at.0).max(at.0 - s.all[2] + 1).max(0), (s.all[1] - at.1).max(at.1 - s.all[3] + 1).max(0));
+        let s = d.screens.iter().find(|s| far(s) == (0, 0)).or(if nearest { d.screens.iter().min_by_key(|s| { let (x, y) = far(s); x as i64 * x as i64 + y as i64 * y as i64 }) } else { d.screens.first() })?;
         Some(Screen { work: Rect { left: s.work[0], top: s.work[1], right: s.work[2], bottom: s.work[3] }, scale: s.scale, unit: 1.0 })
     }
     /// Puts the picture on the screen. `dirty`: only this part of it has changed; the rest of it is empty.
