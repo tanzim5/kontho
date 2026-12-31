@@ -4,6 +4,7 @@ use std::sync::LazyLock;
 
 macro_rules! re { ($s:expr) => {{ static R: LazyLock<Regex> = LazyLock::new(|| Regex::new($s).unwrap()); &*R }} }
 
+#[derive(Clone)]
 pub struct Rule { pub id: String, pub from: String, pub to: String }
 #[derive(Default)]
 pub struct Opts<'a> {
@@ -49,14 +50,16 @@ pub fn process(raw: &str, o: &Opts) -> Out {
     }
     if o.cleanup != "none" { t = if en { clean_english(&t, &mut out.fixes) } else { clean_other(&t, o.lang, &mut out.fixes) }; }
 
-    for s in o.snippets {
+    // The longest phrase goes first: "my address at work" before "my address".
+    let long = |v: &[Rule]| { let mut v: Vec<Rule> = v.to_vec(); v.sort_by_key(|r| std::cmp::Reverse(r.from.chars().count())); v };
+    for s in &long(o.snippets) {
         // Punctuation the recogniser put around a trigger belongs to the trigger, not to the expansion.
         let whole = Regex::new(&format!(r"(?i)^\W*{}\W*$", flexible(&s.from))).unwrap();
         if whole.is_match(&t) { t = s.to.clone(); out.used_snippets.push(s.id.clone()); return Out { text: t, ..out }; }
         let r = bounded(&s.from);
         if r.is_match(&t) { t = r.replace_all(&t, |c: &Captures| format!("{}{}{}", &c[1], s.to, &c[2])).into_owned(); out.used_snippets.push(s.id.clone()); }
     }
-    for w in o.words {
+    for w in &long(o.words) {
         let to = if w.to.is_empty() { &w.from } else { &w.to };
         let r = bounded(&w.from);
         let mut hit = false;
@@ -73,7 +76,8 @@ pub fn process(raw: &str, o: &Opts) -> Out {
 
 fn flexible(p: &str) -> String { p.split_whitespace().map(regex::escape).collect::<Vec<_>>().join(r"[\s,]+") }
 /// A phrase as whole words, in any case. (`\b` is wrong for scripts whose vowel signs are marks, so test the neighbours.)
-fn bounded(p: &str) -> Regex { Regex::new(&format!(r"(?i)(^|[^\p{{L}}\p{{M}}\p{{N}}]){}($|[^\p{{L}}\p{{M}}\p{{N}}])", flexible(p))).unwrap() }
+/// "Don" is not a word in "don't", but it is one in "Don's".
+fn bounded(p: &str) -> Regex { Regex::new(&format!(r"(?i)(^|[^\p{{L}}\p{{M}}\p{{N}}]){}($|[^\p{{L}}\p{{M}}\p{{N}}'’]|['’](?:$|[^t]|t[\p{{L}}\p{{N}}]))", flexible(p))).unwrap() }
 
 fn clean_english(t: &str, fixes: &mut i64) -> String {
     let mut t = t.to_string();
@@ -88,10 +92,11 @@ fn clean_english(t: &str, fixes: &mut i64) -> String {
     t = re!(r"(?i)(^|[\s,.])(?:um+|uh+|uhm+|erm+|hmm+|mhm)\b[,.]?").replace_all(&t, "$1").into_owned();
     t = re!(r"(?i)\b(the the|a a|i i|to to|and and|of of|in in|we we|it it|my my|is is)\b").replace_all(&t, |c: &Captures| c[0].split(' ').next().unwrap().to_string()).into_owned();
     // layout and punctuation nobody would say for any other reason
-    t = re!(r"(?i)[\s,]*([.!?]?)[\s,.]*\bnew paragraph\b[\s,.]*").replace_all(&t, "$1\n\n").into_owned();
-    t = re!(r"(?i)[\s,]*([.!?]?)[\s,.]*\b(?:new line|newline)\b[\s,.]*").replace_all(&t, "$1\n").into_owned();
+    t = re!(r"(?i)[\s,]*([.!?]?)[\s,.]*\b(?:(?:start )?a new paragraph|new paragraph)\b[\s,.]*").replace_all(&t, "$1\n\n").into_owned();
+    t = re!(r"(?i)[\s,]*([.!?]?)[\s,.]*\b(?:new line|newline|next line|line break|skip a line)\b[\s,.]*").replace_all(&t, "$1\n").into_owned();
     t = re!(r"(?i)[\s,.]*\bquestion mark\b[.,]?").replace_all(&t, "?").into_owned();
     t = re!(r"(?i)[\s,.]*\bexclamation (?:mark|point)\b[.,]?").replace_all(&t, "!").into_owned();
+    t = marks(&t);
     t = re!(r"(?i)\bopen (?:parenthesis|bracket)\b[.,]?\s*").replace_all(&t, "(").into_owned();
     t = re!(r"(?i)[\s,.]*\bclose (?:parenthesis|bracket)\b").replace_all(&t, ")").into_owned();
     // times are heard as "3.30"
@@ -181,7 +186,33 @@ pub fn difference(a: &str, b: &str) -> (String, String) {
 }
 
 /// "Number one, milk. Number two, eggs." -> a real numbered list (only when it counts 1, 2, ...).
+/// Marks said by name: "bring milk comma eggs". Talking about a mark ("remove the comma") leaves the word.
+fn marks(t: &str) -> String {
+    let r = re!(r"(?i)([\p{L}\p{N}'’%)]+)([\s,.;:]+)(comma|semicolon|semi-colon|colon|full stop|period|em[ -]?dash)\b([,.;:]*)(\s+[\p{L}\p{N}'’]+)?");
+    const ABOUT: &[&str] = &["the", "a", "an", "this", "that", "each", "every", "no", "of", "and", "or", "add", "remove", "delete", "use", "using", "oxford", "serial", "missing", "extra", "one", "two", "with", "without", "by", "last", "first", "your", "my", "is", "called", "in", "for", "inverted", "trailing", "to", "between"];
+    let mut t = t.to_string();
+    let mut from = 0;
+    while let Some(c) = r.captures_at(&t, from) {
+        let (word, name) = (c[1].to_lowercase(), c[3].to_lowercase());
+        let next = c.get(5).map_or(String::new(), |m| m.as_str().trim().to_lowercase());
+        let apart = c[2].contains([',', '.', ';', ':']) || !c[4].is_empty(); // the recogniser heard a pause around it
+        let sure = match name.as_str() { "colon" => apart && !["cancer", "is"].contains(&next.as_str()), "period" => c[2].contains([',', '.']), _ => true };
+        let at = c.get(3).unwrap().range();
+        if !sure || ABOUT.contains(&word.as_str()) || ["separated", "key", "splice", "is", "here", "there", "after", "before", "butterfly"].contains(&next.as_str()) { from = at.end; continue }
+        let (mark, end) = match name.as_str() { "comma" => (",", false), "colon" => (":", false), "full stop" | "period" => (".", true), x if x.starts_with("em") => (" —", false), _ => (";", false) };
+        let rest = t[c.get(4).unwrap().end()..].trim_start();
+        // the recogniser may have begun a new sentence after the word: "Milk. Comma. Eggs"
+        let rest = if end { cap(rest) } else if c[2].contains('.') || c[4].contains('.') { let first = rest.split(' ').next().unwrap_or(""); if first == "I" || first.starts_with("I'") || first.chars().skip(1).any(char::is_uppercase) { rest.to_string() } else { let mut x = rest.chars(); x.next().map_or(String::new(), |f| f.to_lowercase().collect::<String>() + x.as_str()) } } else { rest.to_string() };
+        let head = format!("{}{mark}", &t[..c.get(1).unwrap().end()]);
+        from = head.len();
+        t = if rest.is_empty() { head } else { format!("{head} {rest}") };
+        if from >= t.len() { break }
+    }
+    t
+}
+
 fn numbered_list(t: &str) -> String {
+    let t = &firsts(t);
     let r = re!(r"(?i)[\s,.:;]*\bnumber (one|two|three|four|five|six|seven|eight|nine|ten|\d{1,2})\b[\s,.:;]*");
     let num = |s: &str| ["one", "two", "three", "four", "five", "six", "seven", "eight", "nine", "ten"].iter().position(|x| x.eq_ignore_ascii_case(s)).map(|i| i + 1).or(s.parse().ok()).unwrap_or(0);
     let n: Vec<usize> = r.captures_iter(t).map(|c| num(&c[1])).collect();
@@ -197,6 +228,15 @@ fn numbered_list(t: &str) -> String {
         last = m.end();
     }
     o + &cap(t[last..].trim_end_matches('.'))
+}
+
+/// "First, … Second, … Third, …" at the start of sentences is a list too.
+fn firsts(t: &str) -> String {
+    let r = re!(r"(^|[.!?:]\s+|\n)(First|Second|Third|Fourth|Fifth|Sixth|Seventh)(?:ly)?[,.:]\s+");
+    let n: Vec<usize> = r.captures_iter(t).filter_map(|c| ["First", "Second", "Third", "Fourth", "Fifth", "Sixth", "Seventh"].iter().position(|x| *x == &c[2])).collect();
+    if n.len() < 3 || n.iter().enumerate().any(|(i, x)| i != *x) { return t.into() }
+    let mut i = 0;
+    r.replace_all(t, |c: &Captures| { i += 1; format!("{}number {i}: ", &c[1]) }).into_owned()
 }
 
 fn style(t: &str, style: &str, en: bool, words: &[Rule]) -> String {
@@ -312,11 +352,21 @@ mod tests {
         assert_eq!(light("Dear Sam, new line thanks for coming. New paragraph. See you soon"), "Dear Sam\nThanks for coming.\n\nSee you soon");
         assert_eq!(light("My shopping list is number 1: milk. Number 2: eggs. Number three, bread."), "My shopping list is:\n1. Milk\n2. Eggs\n3. Bread");
         assert_eq!(light("Are you coming question mark"), "Are you coming?");
+        assert_eq!(light("Things to do. First, call Sam. Second, book the room. Third, send the notes."), "Things to do.:\n1. Call Sam\n2. Book the room\n3. Send the notes".replace(".:", ":"));
+        assert_eq!(light("First, I called Sam. Then we ate."), "First, I called Sam. Then we ate.");
+        assert_eq!(light("Hi Sam next line see you soon. Start a new paragraph. Bye"), "Hi Sam\nSee you soon.\n\nBye");
+    }
+    #[test] fn marks_by_name() {
+        for (a, b) in [("Bring milk comma eggs comma and bread.", "Bring milk, eggs, and bread."), ("It works semicolon we ship today.", "It works; we ship today."), ("One thing, colon, be kind.", "One thing: be kind."), ("We are done full stop see you", "We are done. See you"),
+            ("Milk. Comma. Eggs.", "Milk, eggs."), ("It was late em dash very late.", "It was late — very late."), ("See you at ten. Period.", "See you at ten.")] { assert_eq!(light(a), b) }
+        for s in ["Remove the comma after yes.", "Use comma separated values.", "Colon cancer is treatable.", "The trial period ends today.", "It's a long period.", "Her colon was fine."] { assert_eq!(light(s), s) }
     }
     #[test] fn dictionary() {
         let w = [rule("Confo", "Kontho"), rule("GitHub", "")];
         let o = process("I push confo to github, not confounded.", &Opts { lang: "en", cleanup: "light", words: &w, ..Default::default() });
         assert_eq!((o.text.as_str(), o.used_words.len()), ("I push Kontho to GitHub, not confounded.", 2));
+        let w = [rule("Don", "Dawn")];
+        assert_eq!(run("Don't tell Don, or Don's friend. DON’T.", Opts { lang: "en", words: &w, ..Default::default() }), "Don't tell Dawn, or Dawn's friend. DON’T.");
         let w = [rule("কাতালান", "Catalan")];
         assert_eq!(run("এটি কাতালান, কাতালানের নয়।", Opts { lang: "bn", words: &w, ..Default::default() }), "এটি Catalan, কাতালানের নয়।");
     }
@@ -324,6 +374,8 @@ mod tests {
         let s = [rule("my address", "12 Lake Road\nDhaka $1"), rule("sign off", "Best,\nT")];
         assert_eq!(run("My address.", Opts { lang: "en", cleanup: "light", snippets: &s, ..Default::default() }), "12 Lake Road\nDhaka $1");
         assert_eq!(run("Send it to my address, please.", Opts { lang: "en", cleanup: "light", snippets: &s, ..Default::default() }), "Send it to 12 Lake Road\nDhaka $1, please.");
+        let s = [rule("my address", "HOME"), rule("my address at work", "OFFICE")];
+        assert_eq!(run("Use my address at work, not my address.", Opts { lang: "en", snippets: &s, ..Default::default() }), "Use OFFICE, not HOME.");
     }
     #[test] fn enter() {
         let o = |t| process(t, &Opts { lang: "en", cleanup: "light", press_enter: true, ..Default::default() });

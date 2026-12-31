@@ -27,7 +27,7 @@ struct Offer { what: String, title: String }
 pub struct App {
     h: AppHandle, store: Store, engine: Engine, settings: Mutex<Settings>, active: Mutex<Option<Active>>, meeting: Mutex<Option<Meeting>>,
     hot: mpsc::Sender<Hot>, bar: Bar, downloading: AtomicBool, used: Mutex<Instant>, clips_used: Mutex<Instant>,
-    llm: Llm, clips: Clips, clip_target: Mutex<isize>, events: Mutex<Vec<cal::Event>>, calendar_errors: Mutex<Vec<String>>, offer: Mutex<Option<Offer>>, focus: Mutex<Option<i64>>,
+    llm: Llm, clips: Clips, clip_target: Mutex<isize>, events: Mutex<Vec<cal::Event>>, calendar_errors: Mutex<Vec<String>>, offer: Mutex<Option<Offer>>, focus: Mutex<Option<i64>>, snooze: Mutex<Option<Instant>>,
 }
 type A<'a> = State<'a, Arc<App>>;
 
@@ -198,6 +198,19 @@ impl App {
         win::paste(&new, || { took = stopped.elapsed(); self.bar(json!({"state": "done"})) })?;
         self.record(o, new, 0, "command", s, front, took)
     }
+    /// One of the user's own rewrites, on the selected text.
+    fn rewrite_selection(&self, id: &str) -> Res<()> {
+        let s = self.cfg();
+        let Some(r) = s.rewrites.iter().find(|r| r.id == id) else { return Ok(()) };
+        self.bar.go(win::front().center);
+        if !self.llm.ready(&s) { return Err(llm::NEEDED.into()); }
+        self.bar(json!({"state": "thinking"}));
+        let sel = win::selection();
+        if sel.trim().is_empty() { return Err(format!("Select some text first, then use “{}”.", r.name)); }
+        win::paste(&llm::command(&self.llm, &s, &r.prompt, sel.trim())?, || {})?;
+        self.bar(json!({"state": "done"}));
+        Ok(())
+    }
     fn polish_selection(&self) -> Res<()> {
         self.bar.go(win::front().center);
         let s = self.cfg();
@@ -226,6 +239,11 @@ impl App {
             "meeting" => { let on = self.meeting.lock().is_some(); if on { self.meeting_stop().map(|_| ()) } else { self.meeting_start(None, None, false).map(|_| ()) } }
             "offerYes" => { let o = self.offer.lock().take(); match o { Some(o) if o.what == "start" => self.meeting_start(Some(o.title).filter(|t| !t.is_empty()), None, false).map(|_| ()), Some(_) => self.meeting_stop().map(|_| ()), None => Ok(()) } }
             "offerNo" => { *self.offer.lock() = None; Ok(()) }
+            "open" => { self.show_hub(); Ok(()) }
+            // The bar was put away for an hour, or dragged to another edge.
+            "snooze" => { *self.snooze.lock() = Some(Instant::now() + SNOOZE); self.apply(&self.cfg()); self.bar(json!({"state": "done", "text": "Hidden for an hour. It still shows while you speak."})); self.changed("settings"); Ok(()) }
+            x if x.starts_with("place:") => { let mut s = self.cfg(); s.bar_place = x[6..].into(); self.store.save_settings(&s).map(|_| { *self.settings.lock() = s.clone(); self.apply(&s); self.changed("settings"); }) }
+            x if x.starts_with("rewrite:") => self.rewrite_selection(&x[8..]),
             _ => Ok(()),
         };
         if let Err(x) = r { self.fail(&x) }
@@ -366,6 +384,8 @@ impl App {
             std::thread::sleep(Duration::from_secs(1));
             tick += 1;
             self.focus_check();
+            let back = { let mut z = self.snooze.lock(); let over = z.is_some_and(|t| t <= Instant::now()); if over { *z = None } over };
+            if back { self.apply(&self.cfg()); self.changed("settings"); }
             if tick % 20 == 0 { self.llm.rest(); self.tidy(); }
             if tick % 30 == 10 && !clash && self.active.lock().is_none() { if let Some(r) = win::rival() {
                 clash = true;
@@ -441,7 +461,7 @@ impl App {
         if let Some(w) = self.h.get_webview_window("hub") { let _ = w.unminimize(); let _ = w.show(); let _ = w.set_focus(); return; }
         let h = self.h.clone();
         std::thread::spawn(move || { // building a window from the main thread's event handler would deadlock
-            let _ = WebviewWindowBuilder::new(&h, "hub", WebviewUrl::App("index.html".into())).title("Kontho").inner_size(1080.0, 740.0).min_inner_size(820.0, 560.0).center().decorations(false).shadow(true).visible(win::on_screen()).focused(win::on_screen()).build();
+            let _ = WebviewWindowBuilder::new(&h, "hub", WebviewUrl::App("index.html".into())).title("Kontho (কণ্ঠ)").inner_size(1080.0, 740.0).min_inner_size(820.0, 560.0).center().decorations(false).shadow(true).visible(win::on_screen()).focused(win::on_screen()).build();
         });
     }
     fn open_notepad(&self) {
@@ -453,8 +473,9 @@ impl App {
         std::thread::spawn(move || { let _ = WebviewWindowBuilder::new(&h, "notepad", WebviewUrl::App("index.html#notepad".into())).title("Kontho scratchpad").inner_size(420.0, 460.0).min_inner_size(300.0, 240.0).always_on_top(true).decorations(false).shadow(true).build(); });
     }
     fn apply(&self, s: &Settings) {
-        win::set_bindings(&s.shortcuts, &s.mouse_button);
-        self.bar.look(look(s));
+        win::set_bindings(&s.keys(), &s.mouse_button);
+        let mut l = look(s); l.show &= self.snooze.lock().is_none();
+        self.bar.look(l);
     }
 }
 fn look(s: &Settings) -> Look {
@@ -462,8 +483,9 @@ fn look(s: &Settings) -> Look {
 }
 /// What a click or a page of the app asks for
 fn wish(what: &str) -> Hot { match what { "handsFree" => Hot::Start(Mode::HandsFree), "command" => Hot::Start(Mode::Command), "stop" => Hot::Stop, "cancel" => Hot::Cancel, x => Hot::Action(x.into()) } }
+const SNOOZE: Duration = Duration::from_secs(3600);
 /// How long Kontho may sit unused before it gives memory back
-fn rest() -> Duration { Duration::from_secs(if win::dry().is_some() { std::env::var("KONTHO_REST").ok().and_then(|x| x.parse().ok()) } else { None }.unwrap_or(600)) }
+fn rest() -> Duration { Duration::from_secs(if win::dry().is_some() { std::env::var("KONTHO_REST").ok().and_then(|x| x.parse().ok()) } else { None }.unwrap_or(180)) }
 const CLIPS: (f64, f64) = (430.0, 540.0);
 /// The calling app that is using the microphone, if any. Browsers only count when a call page is in front.
 fn calling_app() -> Option<String> {
@@ -495,7 +517,7 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
 #[tauri::command] fn get_state(a: A) -> Value {
     let s = a.cfg();
     json!({"settings": s, "langs": CATALOG.langs, "packs": CATALOG.packs, "installed": a.engine.installed(), "included": a.engine.included(), "missing": a.engine.missing(&s.languages).iter().map(|f| &f.id).collect::<Vec<_>>(),
-        "mics": audio::microphones(), "meeting": a.meeting.lock().as_ref().map(|m| json!({"id": m.id, "started": m.started})), "clips": a.clips.stats().unwrap_or_default(), "focus": *a.focus.lock(), "speakerModel": a.speaker_file().is_file(),
+        "mics": audio::microphones(), "meeting": a.meeting.lock().as_ref().map(|m| json!({"id": m.id, "started": m.started})), "clips": a.clips.stats().unwrap_or_default(), "focus": *a.focus.lock(), "snoozed": a.snooze.lock().is_some(), "speakerModel": a.speaker_file().is_file(),
         "llm": {"models": llm::MODELS, "installed": a.llm.installed(), "ready": a.llm.ready(&s), "device": a.llm.device()},
         "dataDir": a.store.dir, "version": env!("CARGO_PKG_VERSION"), "rival": win::rival()})
 }
@@ -504,7 +526,9 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
     if let Some(l) = settings.languages.iter().find(|l| !CATALOG.langs.iter().any(|c| &c.code == *l)) { return Err(format!("Unknown language {l}")); }
     let old = a.cfg();
     let mut seen = std::collections::BTreeMap::new();
-    for (k, v) in &settings.shortcuts {
+    if settings.rewrites.len() > 12 { return Err("Twelve rewrites is the most.".into()); }
+    let all = settings.keys();
+    for (k, v) in &all {
         if v.is_empty() { continue; }
         let keys = win::parse(v).ok_or_else(|| format!("“{v}” is not a shortcut Kontho understands."))?;
         if seen.insert(keys, k).is_some() { return Err(format!("{v} is already used by another shortcut.")); }
@@ -513,6 +537,7 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
     a.store.save_settings(&settings)?;
     if settings.retention != old.retention { a.store.apply_retention(&settings.retention)?; a.changed("history"); }
     *a.settings.lock() = settings.clone();
+    if settings.show_bar != old.show_bar { *a.snooze.lock() = None; }
     if settings.languages != old.languages { let (a, l) = (a.inner().clone(), settings.languages.clone()); std::thread::spawn(move || a.engine.warm(&l)); }
     if settings.calendars != old.calendars { let a = a.inner().clone(); std::thread::spawn(move || a.read_calendars()); }
     if (settings.clip_limit, settings.clip_days) != (old.clip_limit, old.clip_days) { a.clips.prune(&settings)?; a.changed("clips"); }
@@ -585,6 +610,20 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
 #[tauri::command(async)] fn start_meeting(a: A, title: Option<String>, lang: Option<String>, room: Option<bool>) -> Res<String> { a.meeting_start(title, lang, room.unwrap_or(false)) }
 #[tauri::command(async)] fn stop_meeting(a: A) -> Res<String> { a.meeting_stop() }
 #[tauri::command] fn meetings(a: A) -> Res<Vec<Value>> { a.store.meetings() }
+#[tauri::command(async)] fn search_meetings(a: A, query: String) -> Res<Vec<Value>> { a.store.search_meetings(&query) }
+#[tauri::command(async)] fn ask_meetings(a: A, question: String) -> Res<String> {
+    let s = a.cfg();
+    if !a.llm.ready(&s) { return Err(llm::NEEDED.into()); }
+    let found = a.store.about(&question, 12_000)?;
+    if found.is_empty() { return Ok("Nothing in your meetings is about that.".into()); }
+    llm::answer(&a.llm, &s, &question, &found)
+}
+#[tauri::command(async)] fn rewrite_text(a: A, id: String, text: String) -> Res<String> {
+    let s = a.cfg();
+    let r = s.rewrites.iter().find(|r| r.id == id).ok_or("That rewrite no longer exists.")?;
+    if text.trim().is_empty() { return Err("There is nothing to rewrite yet.".into()); }
+    llm::command(&a.llm, &s, &r.prompt, text.trim())
+}
 #[tauri::command] fn meeting(a: A, id: String) -> Res<Value> { a.store.meeting(&id) }
 #[tauri::command] fn save_meeting(a: A, id: String, title: String, notes: String, summary: String) -> Res<()> { a.store.save_meeting(&id, &title, &notes, &summary) }
 #[tauri::command(async)] fn summarise_meeting(a: A, id: String) -> Res<String> { a.summarise(&id, false) }
@@ -693,7 +732,7 @@ pub fn run() {
     if win::dry().is_none() { builder = builder.plugin(tauri_plugin_single_instance::init(|h, _, _| if let Some(a) = h.try_state::<Arc<App>>() { a.show_hub() })); }
     builder
         .invoke_handler(tauri::generate_handler![get_state, save_settings, download_models, remove_model, history, edit_history, delete_history, clear_history, retry_history, history_audio, dictionary, save_word, star_word,
-            snippets, save_snippet, remove, notes, save_note, insights, start_meeting, stop_meeting, meetings, meeting, save_meeting, summarise_meeting, polish_text, rename_speaker, slide_list, slide, delete_slide, upcoming, check_calendar, set_focus, llm_download, llm_pause, llm_remove, llm_try, speaker_download,
+            snippets, save_snippet, remove, notes, save_note, insights, start_meeting, stop_meeting, meetings, meeting, save_meeting, summarise_meeting, polish_text, search_meetings, ask_meetings, rewrite_text, rename_speaker, slide_list, slide, delete_slide, upcoming, check_calendar, set_focus, llm_download, llm_pause, llm_remove, llm_try, speaker_download,
             clips, clip_stats, clip_text, clip_image, clip_add, clip_pin, clip_organise, clip_edit, clip_delete, clip_clear, clip_paste, clip_rewrite, clips_hide, export_data, import_data, copy_text, control, bar_demo, open_link, rehearse, capture_shortcut, open_hub])
         .setup(move |t| {
             let h = t.handle().clone();
@@ -709,7 +748,7 @@ pub fn run() {
             let _ = clips.prune(&s);
             let tx = hot2.clone();
             let bar = Bar::start(look(&s), move |w| { let _ = tx.send(wish(w)); })?;
-            let app = Arc::new(App { h: h.clone(), store, engine, llm, clips, clip_target: Mutex::default(), events: Mutex::default(), calendar_errors: Mutex::default(), offer: Mutex::default(), focus: Mutex::default(), settings: Mutex::new(s.clone()), active: Mutex::default(), meeting: Mutex::default(), hot: hot2.clone(), bar, used: Mutex::new(Instant::now()), clips_used: Mutex::new(Instant::now()), downloading: AtomicBool::new(false) });
+            let app = Arc::new(App { h: h.clone(), store, engine, llm, clips, clip_target: Mutex::default(), events: Mutex::default(), calendar_errors: Mutex::default(), offer: Mutex::default(), focus: Mutex::default(), snooze: Mutex::default(), settings: Mutex::new(s.clone()), active: Mutex::default(), meeting: Mutex::default(), hot: hot2.clone(), bar, used: Mutex::new(Instant::now()), clips_used: Mutex::new(Instant::now()), downloading: AtomicBool::new(false) });
             t.manage(app.clone());
 
             app.apply(&s);
@@ -718,7 +757,7 @@ pub fn run() {
             let sep = || PredefinedMenuItem::separator(&h);
             let menu = Menu::with_items(&h, &[&item("open", "Open Kontho")?, &sep()?, &item("handsFree", "Start hands-free dictation")?, &item("pasteLast", "Paste last transcript")?, &item("clipboard", "Clipboard history")?, &item("scratchpad", "Scratchpad")?, &item("meeting", "Start or stop meeting notes")?, &sep()?, &item("quit", "Quit Kontho")?])?;
             let (m1, m2) = (app.clone(), app.clone());
-            tauri::tray::TrayIconBuilder::with_id("tray").icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?).tooltip("Kontho").menu(&menu).show_menu_on_left_click(false)
+            tauri::tray::TrayIconBuilder::with_id("tray").icon(tauri::image::Image::from_bytes(include_bytes!("../icons/tray.png"))?).tooltip("Kontho (কণ্ঠ)").menu(&menu).show_menu_on_left_click(false)
                 .on_menu_event(move |h, ev| match ev.id.as_ref() {
                     "open" => m1.show_hub(),
                     "quit" => { m1.stop(true); if m1.meeting.lock().is_some() { let _ = m1.meeting_stop(); } h.exit(0) }

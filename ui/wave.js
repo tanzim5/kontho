@@ -19,13 +19,14 @@ export function wave(host, { bars = 27, width = 150, height = 34, gap = 2.6 } = 
   svg.append(tick); host.append(svg);
 
   const x = new Float32Array(bars).fill(w), v = new Float32Array(bars), hist = new Float32Array(Math.ceil(mid) + 1);
-  let state = 'rest', level = 0, smooth = 0, last = 0, acc = 0, raf = 0;
+  let state = 'rest', level = 0, smooth = 0, last = 0, acc = 0, raf = 0, dye = null, flow = 0;
   const still = matchMedia('(prefers-reduced-motion: reduce)');
   function frame(t) {
     const dt = Math.min(.034, (t - last) / 1000 || .016); last = t;
     smooth += (level - smooth) * (level > smooth ? .55 : .14); level *= .9;
     acc += dt; while (acc > .034) { acc -= .034; hist.copyWithin(1, 0); hist[0] = smooth; } // loudness travels outwards from the centre
     let busy = 0;
+    if (dye) { if (state === 'listen' && !still.matches) flow = (flow + dt * .16) % 2; color(); }
     for (let i = 0; i < bars; i++) {
       const d = Math.abs(i - mid), env = Math.cos(d / (mid + 1) * Math.PI / 2);
       let h = w;
@@ -43,10 +44,13 @@ export function wave(host, { bars = 27, width = 150, height = 34, gap = 2.6 } = 
     }
     raf = state === 'listen' || state === 'think' || busy > .4 ? requestAnimationFrame(frame) : 0;
   }
+  const color = () => els.forEach((e, i) => { const m = (i / (bars - 1) + flow) % 2; e.setAttribute('fill', dye ? dye[Math.round((m > 1 ? 2 - m : m) * (dye.length - 1))] : 'currentColor'); });
   const kick = () => { if (!raf) { last = performance.now(); raf = requestAnimationFrame(frame); } };
   kick();
   return {
     svg,
+    /** A list of colours to flow along the bars; null: the colour of the text */
+    paint(list) { dye = list; color(); },
     /** how loud, 0..1 */
     level(r) { level = Math.max(level, Math.min(1, r)); },
     set(s) { state = s; if (s !== 'listen') hist.fill(0); tick.setAttribute('stroke-dashoffset', s === 'done' ? 0 : 1); kick(); },
