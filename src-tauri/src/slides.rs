@@ -2,31 +2,7 @@
 use crate::clip::{shrink, Pic};
 use crate::store::{e, Res};
 use std::path::Path;
-use windows::Win32::{Foundation::*, Graphics::Gdi::*};
 
-/// The monitor that shows the given window.
-pub fn screen(hwnd: isize) -> Option<Pic> {
-    unsafe {
-        let m = MonitorFromWindow(HWND(hwnd as _), MONITOR_DEFAULTTOPRIMARY);
-        let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(m, &mut i).as_bool() { return None; }
-        let r = i.rcMonitor;
-        let (w, h) = (r.right - r.left, r.bottom - r.top);
-        let dc = GetDC(None);
-        let mem = CreateCompatibleDC(Some(dc));
-        let bmp = CreateCompatibleBitmap(dc, w, h);
-        let old = SelectObject(mem, bmp.into());
-        let ok = BitBlt(mem, 0, 0, w, h, Some(dc), r.left, r.top, SRCCOPY).is_ok();
-        SelectObject(mem, old);
-        let mut b = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-        let mut px = vec![0u8; (w * h * 4) as usize];
-        let n = GetDIBits(mem, bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut b, DIB_RGB_COLORS);
-        let _ = DeleteObject(bmp.into()); let _ = DeleteDC(mem); ReleaseDC(None, dc);
-        if !ok || n == 0 { return None; }
-        px.chunks_exact_mut(4).for_each(|c| { c.swap(0, 2); c[3] = 255 });
-        Some(Pic { w: w as usize, h: h as usize, rgba: px })
-    }
-}
 /// Decides which frames are worth keeping. A frame counts once it has stood still for one step and differs from the last kept.
 #[derive(Default)]
 pub struct Picker { last: Vec<f32>, kept: Vec<f32> }

@@ -128,8 +128,8 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
 
 /// Wakes the bar from another thread.
 #[derive(Clone)]
-pub struct Bell(pub isize);
-impl Bell { pub fn ring(&self) { unsafe { let _ = PostMessageW(Some(HWND(self.0 as _)), WM_APP, WPARAM(0), LPARAM(0)); } } }
+pub struct Bell(isize);
+impl Bell { pub fn id(&self) -> isize { self.0 } pub fn ring(&self) { unsafe { let _ = PostMessageW(Some(HWND(self.0 as _)), WM_APP, WPARAM(0), LPARAM(0)); } } }
 pub struct Ready;
 /// What has to happen before the thread of the bar starts: nothing on Windows
 pub fn prepare() -> Res<Ready> { Ok(Ready) }

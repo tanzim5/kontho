@@ -80,6 +80,27 @@ pub struct Settings {
 
 fn map<V: Clone>(x: &[(&str, V)]) -> BTreeMap<String, V> { x.iter().map(|(k, v)| (k.to_string(), v.clone())).collect() }
 
+#[cfg(target_os = "macos")]
+pub fn default_shortcuts() -> BTreeMap<String, String> {
+    map(&[("dictate", "Fn"), ("handsFree", "Fn+Space"), ("command", "Fn+Ctrl"), ("pasteLast", "Ctrl+Cmd+V"), ("copyLast", "Ctrl+Cmd+C"), ("polish", "Ctrl+Option+1"), ("scratchpad", "Ctrl+Option+S"),
+        ("meeting", "Ctrl+Option+M"), ("clipboard", "Ctrl+Option+V")].map(|(k, v)| (k, v.to_string())))
+}
+/// Apps whose way of writing is known, and password managers, whose copies are never kept
+#[cfg(target_os = "macos")]
+mod apps {
+    pub const WORK: &[&str] = &["slack", "microsoft teams", "microsoft word", "pages", "notion", "linear"];
+    pub const EMAIL: &[&str] = &["mail", "microsoft outlook", "thunderbird", "spark", "spark desktop", "superhuman", "mimestream"];
+    pub const PERSONAL: &[&str] = &["messages", "whatsapp", "telegram", "discord", "signal", "messenger"];
+    pub const SECRET: &[&str] = &["passwords", "keychain access", "keepassxc", "macpass", "strongbox", "1password", "bitwarden", "lastpass", "dashlane", "nordpass", "enpass", "proton pass"];
+}
+#[cfg(not(target_os = "macos"))]
+mod apps {
+    pub const WORK: &[&str] = &["slack.exe", "ms-teams.exe", "teams.exe", "winword.exe", "notion.exe"];
+    pub const EMAIL: &[&str] = &["outlook.exe", "olk.exe", "thunderbird.exe", "hxoutlook.exe"];
+    pub const PERSONAL: &[&str] = &["whatsapp.exe", "whatsapp.root.exe", "telegram.exe", "discord.exe", "signal.exe", "messenger.exe"];
+    pub const SECRET: &[&str] = &["keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe", "nordpass.exe", "enpass.exe", "protonpass.exe"];
+}
+#[cfg(not(target_os = "macos"))]
 pub fn default_shortcuts() -> BTreeMap<String, String> {
     map(&[
         ("dictate", "Ctrl+Win"),
@@ -101,19 +122,14 @@ impl Default for Settings {
             onboarded: false, languages: vec![s("en"), s("bn")], mic: None, shortcuts: default_shortcuts(), mouse_button: s("none"),
             cleanup: s("medium"),
             styles: map(&[("personal", s("casual")), ("work", s("formal")), ("email", s("formal")), ("other", s("formal"))]),
-            app_categories: map(&[
-                ("slack.exe", s("work")), ("ms-teams.exe", s("work")), ("teams.exe", s("work")), ("winword.exe", s("work")), ("notion.exe", s("work")),
-                ("outlook.exe", s("email")), ("olk.exe", s("email")), ("thunderbird.exe", s("email")), ("hxoutlook.exe", s("email")),
-                ("whatsapp.exe", s("personal")), ("whatsapp.root.exe", s("personal")), ("telegram.exe", s("personal")), ("discord.exe", s("personal")),
-                ("signal.exe", s("personal")), ("messenger.exe", s("personal")),
-            ]),
+            app_categories: [(apps::WORK, "work"), (apps::EMAIL, "email"), (apps::PERSONAL, "personal")].iter().flat_map(|(l, c)| l.iter().map(|a| (s(a), s(c)))).collect(),
             mute_audio: true, sounds: true, press_enter: false, trailing_space: true, after: s("type"), show_bar: true, bar_look: s("wave"), bar_color: s(""), bar_place: s("bottom"), accent: s("ocean"), rev: 5, live_preview: true,
             auto_learn: true, save_audio: false, retention: s("forever"), theme: s("system"), open_at_login: false,
             llm_model: String::new(), llm_device: s("auto"), context_aware: true, learn_everywhere: true, tag_files: true, sign_emails: false, email_signature: String::new(),
             call_prompt: true, tell_speakers: true, slides: false, auto_summary: true, calendars: vec![],
             focus_apps: vec![], focus_sites: ["youtube", "facebook", "instagram", "reddit", "tiktok", "netflix"].map(s).into(),
             clip_on: true, clip_images: false, clip_limit: 0, clip_days: 0,
-            clip_ignore: ["keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe", "nordpass.exe", "enpass.exe", "protonpass.exe"].map(s).into(),
+            clip_ignore: apps::SECRET.iter().map(|x| s(x)).collect(),
             polish: map(&[("Make more concise", true), ("Maintain your tone", true), ("Reword for clarity", true),
                 ("Reorder for readability", true), ("Add structure for readability", false), ("Refine phrasing for impact", false)]),
             polish_custom: String::new(), auto_polish: false,

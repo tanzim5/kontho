@@ -4,30 +4,36 @@ use std::path::{Path, PathBuf};
 use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "macos"))]
 const EDITORS: &[(&str, &str)] = &[("code.exe", "Code"), ("cursor.exe", "Cursor"), ("windsurf.exe", "Windsurf"), ("antigravity.exe", "Antigravity"), ("code - insiders.exe", "Code - Insiders"), ("vscodium.exe", "VSCodium"), ("trae.exe", "Trae"), ("kiro.exe", "Kiro")];
+#[cfg(target_os = "macos")]
+const EDITORS: &[(&str, &str)] = &[("visual studio code", "Code"), ("cursor", "Cursor"), ("windsurf", "Windsurf"), ("antigravity", "Antigravity"), ("visual studio code - insiders", "Code - Insiders"), ("vscodium", "VSCodium"), ("trae", "Trae"), ("kiro", "Kiro")];
+/// Where the editors keep their settings
+fn settings() -> Option<PathBuf> { if cfg!(target_os = "macos") { Some(PathBuf::from(std::env::var_os("HOME")?).join("Library/Application Support")) } else { Some(PathBuf::from(std::env::var_os("APPDATA")?)) } }
 type Cache = Option<(PathBuf, Instant, Vec<String>)>;
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Mutex::default);
 
 pub fn is_editor(exe: &str) -> bool { EDITORS.iter().any(|x| x.0 == exe) }
 
 fn from_uri(u: &str) -> Option<PathBuf> {
-    let p = u.strip_prefix("file:///")?;
+    let p = u.strip_prefix(if cfg!(windows) { "file:///" } else { "file://" })?;
     let mut o = vec![];
     let mut b = p.bytes();
     while let Some(c) = b.next() { if c == b'%' { let h = [b.next()?, b.next()?]; o.push(u8::from_str_radix(std::str::from_utf8(&h).ok()?, 16).ok()?) } else { o.push(c) } }
-    Some(PathBuf::from(String::from_utf8(o).ok()?.replace('/', "\\")))
+    let p = String::from_utf8(o).ok()?;
+    Some(PathBuf::from(if cfg!(windows) { p.replace('/', "\\") } else { p }))
 }
 /// The editor's own list of recent folders, matched with the folder name in its window title.
 fn project(exe: &str, title: &str) -> Option<PathBuf> {
     let app = EDITORS.iter().find(|x| x.0 == exe)?.1;
-    let f = PathBuf::from(std::env::var_os("APPDATA")?).join(app).join("User/globalStorage/storage.json");
+    let f = settings()?.join(app).join("User/globalStorage/storage.json");
     let v: serde_json::Value = serde_json::from_slice(&std::fs::read(f).ok()?).ok()?;
     let mut dirs: Vec<PathBuf> = v["profileAssociations"]["workspaces"].as_object().into_iter().flatten().filter_map(|(k, _)| from_uri(k)).collect();
     dirs.extend(v["backupWorkspaces"]["folders"].as_array().into_iter().flatten().filter_map(|x| from_uri(x["folderUri"].as_str()?)));
     pick(dirs, title)
 }
 fn pick(dirs: Vec<PathBuf>, title: &str) -> Option<PathBuf> {
-    let parts: Vec<String> = title.split(" - ").map(|x| x.trim().trim_end_matches(" (Workspace)").to_lowercase()).collect();
+    let parts: Vec<String> = title.replace(" — ", " - ").split(" - ").map(|x| x.trim().trim_end_matches(" (Workspace)").to_lowercase()).collect();
     dirs.into_iter().filter(|d| d.file_name().is_some_and(|n| parts.contains(&n.to_string_lossy().to_lowercase())) && d.is_dir()).last()
 }
 fn files(root: &Path) -> Vec<String> {
@@ -103,7 +109,7 @@ mod tests {
         for s in ["The dot com era.", "Version 3.5 is out.", "At noon. We leave.", ""] { assert_eq!(t(s), s); }
     }
     #[test] fn finds_the_project() {
-        assert_eq!(from_uri("file:///c%3A/Users/a%20b/x"), Some(PathBuf::from("c:\\Users\\a b\\x")));
+        if cfg!(windows) { assert_eq!(from_uri("file:///c%3A/Users/a%20b/x"), Some(PathBuf::from("c:\\Users\\a b\\x"))); } else { assert_eq!(from_uri("file:///Users/a%20b/x"), Some(PathBuf::from("/Users/a b/x"))); }
         let d = std::env::temp_dir().join("Kontho-Ide-Test"); std::fs::create_dir_all(d.join("node_modules")).unwrap();
         std::fs::write(d.join("a.rs"), "").unwrap(); std::fs::write(d.join("node_modules/b.js"), "").unwrap();
         assert_eq!(pick(vec![d.clone()], "a.rs - kontho-ide-test - Visual Studio Code"), Some(d.clone()));

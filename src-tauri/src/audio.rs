@@ -1,9 +1,12 @@
 //! Microphone and system-sound capture as 16 kHz mono, plus the start/stop sounds and muting other audio.
 use crate::store::{e, Res};
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{mpsc, Arc, LazyLock};
 use std::time::Duration;
+
+pub use crate::win::set_mute;
 
 /// Windowed-sinc sample-rate conversion that keeps its state between chunks.
 pub struct Resampler { step: f64, pos: f64, half: usize, table: Vec<f32>, buf: Vec<f32> }
@@ -42,8 +45,35 @@ impl Resampler {
     }
 }
 
+#[cfg(not(target_os = "macos"))]
+mod os {
+    use super::*;
+    pub fn name(d: &cpal::Device) -> Option<String> { d.name().ok() }
+    pub fn rate(c: &cpal::SupportedStreamConfig) -> u32 { c.sample_rate().0 }
+    /// What the speakers play can be recorded from the speakers themselves.
+    pub fn system(sink: impl FnMut(Vec<f32>) + Send + 'static) -> Res<(Box<dyn Any>, String)> {
+        let d = cpal::default_host().default_output_device().ok_or("No speakers or headphones found.")?;
+        let c = d.default_output_config().map_err(e)?;
+        listen(d, c, sink)
+    }
+}
+#[cfg(target_os = "macos")]
+mod os {
+    use super::*;
+    pub fn name(d: &cpal::Device) -> Option<String> { Some(d.description().ok()?.name().to_string()) }
+    pub fn rate(c: &cpal::SupportedStreamConfig) -> u32 { c.sample_rate() }
+    pub fn system(mut sink: impl FnMut(Vec<f32>) + Send + 'static) -> Res<(Box<dyn Any>, String)> {
+        let t = crate::mac_sound::Tap::open(move |rate| {
+            let mut rs = Resampler::new(rate, 16_000);
+            Box::new(move |x, ch| { let y = rs.run(&x.chunks_exact(ch).map(|f| f.iter().sum::<f32>() / ch as f32).collect::<Vec<f32>>()); if !y.is_empty() { sink(y) } })
+        })?;
+        Ok((Box::new(t), "system sound".into()))
+    }
+}
+use os::{name, rate};
+
 pub fn microphones() -> Vec<String> {
-    cpal::default_host().input_devices().map(|d| d.filter_map(|d| d.name().ok()).collect()).unwrap_or_default()
+    cpal::default_host().input_devices().map(|d| d.filter_map(|d| name(&d)).collect()).unwrap_or_default()
 }
 
 #[derive(Clone)]
@@ -90,25 +120,20 @@ fn fake(p: &str, mut sink: impl FnMut(Vec<f32>), stop: &AtomicBool, tx: mpsc::Se
     }
 }
 
-fn open(src: &Source, sink: impl FnMut(Vec<f32>) + Send + 'static) -> Res<(cpal::Stream, String)> {
+/// The sound flows for as long as the first thing that is returned lives.
+fn open(src: &Source, sink: impl FnMut(Vec<f32>) + Send + 'static) -> Res<(Box<dyn Any>, String)> {
+    let Source::Mic(want) = src else { return os::system(sink) };
     let host = cpal::default_host();
-    let (dev, cfg) = match src {
-        Source::Mic(want) => {
-            // A chosen microphone that is unplugged falls back to the default instead of failing.
-            let named = want.as_ref().and_then(|w| host.input_devices().ok()?.find(|d| d.name().is_ok_and(|n| &n == w)));
-            let d = named.or_else(|| host.default_input_device()).ok_or("No microphone found. Plug one in or check Windows sound settings.")?;
-            let c = d.default_input_config().map_err(|x| format!("The microphone cannot be used: {x}"))?;
-            (d, c)
-        }
-        Source::System => {
-            let d = host.default_output_device().ok_or("No speakers or headphones found.")?;
-            let c = d.default_output_config().map_err(e)?;
-            (d, c)
-        }
-    };
-    let name = dev.name().unwrap_or_default();
+    // A chosen microphone that is unplugged falls back to the default instead of failing.
+    let named = want.as_ref().and_then(|w| host.input_devices().ok()?.find(|d| name(d).is_some_and(|n| &n == w)));
+    let d = named.or_else(|| host.default_input_device()).ok_or(crate::win::NO_MIC)?;
+    let c = d.default_input_config().map_err(|x| format!("The microphone cannot be used: {x}"))?;
+    listen(d, c, sink)
+}
+fn listen(dev: cpal::Device, cfg: cpal::SupportedStreamConfig, sink: impl FnMut(Vec<f32>) + Send + 'static) -> Res<(Box<dyn Any>, String)> {
+    let name = name(&dev).unwrap_or_default();
     let (ch, fmt) = (cfg.channels() as usize, cfg.sample_format());
-    let mut rs = Resampler::new(cfg.sample_rate().0, 16_000);
+    let mut rs = Resampler::new(rate(&cfg), 16_000);
     let mut sink = sink;
     let mut feed = move |x: &mut dyn Iterator<Item = f32>| {
         let v: Vec<f32> = x.collect();
@@ -123,9 +148,9 @@ fn open(src: &Source, sink: impl FnMut(Vec<f32>) + Send + 'static) -> Res<(cpal:
         cpal::SampleFormat::I16 => dev.build_input_stream(&c, move |d: &[i16], _: &_| feed(&mut d.iter().map(|s| *s as f32 / 32768.0)), err, None),
         cpal::SampleFormat::I32 => dev.build_input_stream(&c, move |d: &[i32], _: &_| feed(&mut d.iter().map(|s| *s as f32 / 2147483648.0)), err, None),
         f => return Err(format!("This audio device uses a format Kontho does not support ({f}).")),
-    }.map_err(|x| format!("Could not open the audio device. Check that Windows lets desktop apps use the microphone. ({x})"))?;
+    }.map_err(|x| format!("{} ({x})", crate::win::MIC_BLOCKED))?;
     stream.play().map_err(e)?;
-    Ok((stream, name))
+    Ok((Box::new(stream), name))
 }
 
 // ---- sounds: short soft blips, synthesised once
@@ -152,25 +177,8 @@ static START: LazyLock<Vec<u8>> = LazyLock::new(|| tone(&[(523.25, 0.07), (783.9
 static STOP: LazyLock<Vec<u8>> = LazyLock::new(|| tone(&[(783.99, 0.07), (523.25, 0.13)]));
 static FAIL: LazyLock<Vec<u8>> = LazyLock::new(|| tone(&[(311.13, 0.10), (233.08, 0.18)]));
 pub fn blip(which: &str) {
-    use windows::{core::PCWSTR, Win32::Media::Audio::*};
     let w: &'static Vec<u8> = match which { "start" => &START, "stop" => &STOP, _ => &FAIL };
-    unsafe { let _ = PlaySoundW(PCWSTR(w.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT); }
-}
-
-/// Mutes the speakers; `true` if this call changed anything (so we only undo our own mute).
-pub fn set_mute(on: bool) -> bool {
-    use windows::Win32::{Media::Audio::Endpoints::IAudioEndpointVolume, Media::Audio::*, System::Com::*};
-    unsafe {
-        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
-        let f = || -> windows::core::Result<bool> {
-            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
-            let v: IAudioEndpointVolume = en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
-            if v.GetMute()?.as_bool() == on { return Ok(false); }
-            v.SetMute(on, std::ptr::null())?;
-            Ok(true)
-        };
-        f().unwrap_or(false)
-    }
+    crate::win::play(w);
 }
 
 #[cfg(test)]

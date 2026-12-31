@@ -26,6 +26,9 @@ pub fn beside(name: &str) -> std::path::PathBuf { std::env::current_exe().unwrap
 /// Windows asks for nothing before it lets Kontho listen and type.
 pub fn permissions() -> serde_json::Value { serde_json::Value::Null }
 pub fn permit(_what: &str) -> Res<()> { Ok(()) }
+/// A program window is always in the taskbar, and draws its own frame: nothing to do. A Mac needs both.
+pub fn in_dock(_: &tauri::AppHandle, _: bool) {}
+pub fn bare(_: &tauri::WebviewWindow) {}
 pub fn allowed() -> bool { true }
 
 static THREAD: AtomicU32 = AtomicU32::new(0);
@@ -343,6 +346,53 @@ pub fn front() -> Front {
 pub fn minimise(hwnd: isize) { if dry().is_none() { unsafe { let _ = ShowWindow(HWND(hwnd as _), SW_MINIMIZE); } } }
 pub fn cursor() -> (i32, i32) { let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); } (p.x, p.y) }
 
+/// A picture of the monitor that shows the given window.
+pub fn picture(hwnd: isize) -> Option<crate::clip::Pic> {
+    use windows::Win32::Graphics::Gdi::*;
+    unsafe {
+        let m = MonitorFromWindow(HWND(hwnd as _), MONITOR_DEFAULTTOPRIMARY);
+        let mut i = MONITORINFO { cbSize: std::mem::size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(m, &mut i).as_bool() { return None; }
+        let r = i.rcMonitor;
+        let (w, h) = (r.right - r.left, r.bottom - r.top);
+        let dc = GetDC(None);
+        let mem = CreateCompatibleDC(Some(dc));
+        let bmp = CreateCompatibleBitmap(dc, w, h);
+        let old = SelectObject(mem, bmp.into());
+        let ok = BitBlt(mem, 0, 0, w, h, Some(dc), r.left, r.top, SRCCOPY).is_ok();
+        SelectObject(mem, old);
+        let mut b = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: 40, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
+        let mut px = vec![0u8; (w * h * 4) as usize];
+        let n = GetDIBits(mem, bmp, 0, h as u32, Some(px.as_mut_ptr() as _), &mut b, DIB_RGB_COLORS);
+        let _ = DeleteObject(bmp.into()); let _ = DeleteDC(mem); ReleaseDC(None, dc);
+        if !ok || n == 0 { return None; }
+        px.chunks_exact_mut(4).for_each(|c| { c.swap(0, 2); c[3] = 255 });
+        Some(crate::clip::Pic { w: w as usize, h: h as usize, rgba: px })
+    }
+}
+
+// ---- sound
+/// Plays a small WAV file from memory.
+pub fn play(wav: &'static [u8]) {
+    use windows::{core::PCWSTR, Win32::Media::Audio::*};
+    unsafe { let _ = PlaySoundW(PCWSTR(wav.as_ptr() as *const u16), None, SND_MEMORY | SND_ASYNC | SND_NODEFAULT); }
+}
+/// Mutes the speakers; `true` if this call changed anything (so we only undo our own mute).
+pub fn set_mute(on: bool) -> bool {
+    use windows::Win32::{Media::Audio::Endpoints::IAudioEndpointVolume, Media::Audio::*, System::Com::*};
+    unsafe {
+        let _ = CoInitializeEx(None, COINIT_MULTITHREADED);
+        let f = || -> windows::core::Result<bool> {
+            let en: IMMDeviceEnumerator = CoCreateInstance(&MMDeviceEnumerator, None, CLSCTX_ALL)?;
+            let v: IAudioEndpointVolume = en.GetDefaultAudioEndpoint(eRender, eConsole)?.Activate(CLSCTX_ALL, None)?;
+            if v.GetMute()?.as_bool() == on { return Ok(false); }
+            v.SetMute(on, std::ptr::null())?;
+            Ok(true)
+        };
+        f().unwrap_or(false)
+    }
+}
+
 /// Hands a web address to the default browser. Only ever called with the fixed addresses in `open_link`.
 pub fn open_url(url: &str) -> Res<()> {
     use windows::core::{w, HSTRING, PCWSTR};
@@ -376,7 +426,7 @@ pub fn microphone_users() -> Vec<String> {
                 let s = m.GetSessionEnumerator()?;
                 for j in 0..s.GetCount()? {
                     let c: IAudioSessionControl2 = s.GetSession(j)?.cast()?;
-                    if c.GetState()? == AudioSessionStateActive { let x = exe_of(c.GetProcessId()?); if !x.is_empty() && x != "kontho.exe" && !v.contains(&x) { v.push(x) } }
+                    if c.GetState()? == AudioSessionStateActive { let x = exe_of(c.GetProcessId()?); if !x.is_empty() && x != OWN && !v.contains(&x) { v.push(x) } }
                 }
             }
             Ok(())

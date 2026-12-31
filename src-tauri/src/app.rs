@@ -156,13 +156,13 @@ impl App {
             if s.after == "copy" {
                 win::copy(&r.text)?;
                 took = stopped.elapsed();
-                self.bar(json!({"state": "done", "text": "Copied. Press Ctrl+V where you want it."}));
+                self.bar(json!({"state": "done", "text": format!("Copied. Press {} where you want it.", win::PASTE)}));
                 return self.record(&o, r.text, r.fixes, "dictation", s, front, took);
             }
             let gap = if s.trailing_space && !r.enter && !r.text.ends_with(char::is_whitespace) { " " } else { "" };
             if win::dry().is_none() && win::out_of_reach(win::front().hwnd) {
                 win::copy(&r.text)?;
-                self.bar(json!({"state": "done", "text": "This app runs as administrator, so Windows won’t let Kontho type in it. Your words are copied: press Ctrl+V."}));
+                self.bar(json!({"state": "done", "text": win::OUT_OF_REACH}));
             } else { win::paste(&format!("{}{gap}", r.text), || { took = stopped.elapsed(); self.bar(json!({"state": "done"})) })?; if s.after == "both" { win::copy(&r.text)?; } }
         } else { self.bar(json!({"state": "done"})); }
         if r.enter { win::press_enter(); }
@@ -284,8 +284,8 @@ impl App {
         while !over.load(SeqCst) && n < 400 {
             // Kontho's own window is not a slide; a dry run must not photograph the user's screen.
             let front = win::front();
-            if win::dry().is_none() && front.exe != "kontho.exe" {
-                if let Some(p) = slides::screen(front.hwnd) { if pick.keep(&p) {
+            if win::dry().is_none() && front.exe != win::OWN {
+                if let Some(p) = win::picture(front.hwnd) { if pick.keep(&p) {
                     let _ = std::fs::create_dir_all(dir);
                     if slides::save(&p, &dir.join(format!("{:07}.jpg", t0.elapsed().as_secs()))).is_ok() { n += 1; let _ = self.h.emit("changed", format!("slides:{id}")); }
                 } }
@@ -409,10 +409,10 @@ impl App {
         }
         *self.clip_target.lock() = target;
         let me = self.clone();
-        let made = WebviewWindowBuilder::new(&self.h, "clips", WebviewUrl::App("clips.html".into())).title("Kontho clipboard").inner_size(CLIPS.0, CLIPS.1).decorations(false).shadow(true).always_on_top(true).skip_taskbar(true).resizable(false).focused(false).visible(false)
+        let made = frame(WebviewWindowBuilder::new(&self.h, "clips", WebviewUrl::App("clips.html".into()))).title("Kontho clipboard").inner_size(CLIPS.0, CLIPS.1).always_on_top(true).skip_taskbar(true).resizable(false).focused(false).visible(false)
             .on_page_load(move |w, p| if p.event() == tauri::webview::PageLoadEvent::Finished { me.place_clips(&w); if win::dry().is_none() { let _ = w.show(); let _ = w.set_focus(); } }).build();
         match made {
-            Ok(w) => { let (w2, me) = (w.clone(), self.clone()); w.on_window_event(move |ev| match ev {
+            Ok(w) => { win::bare(&w); let (w2, me) = (w.clone(), self.clone()); w.on_window_event(move |ev| match ev {
                 tauri::WindowEvent::Focused(false) => { *me.clips_used.lock() = Instant::now(); let _ = w2.hide(); }
                 tauri::WindowEvent::CloseRequested { api, .. } => { api.prevent_close(); let _ = w2.hide(); }
                 _ => {}
@@ -428,20 +428,26 @@ impl App {
     /// Next to the mouse, but always completely on that screen.
     fn place_clips(&self, w: &tauri::WebviewWindow) {
         let (x, y) = win::cursor();
-        let Some(m) = w.available_monitors().unwrap_or_default().into_iter().find(|m| { let (p, s) = (m.position(), m.size()); x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32 }) else { return };
-        let (a, sc) = (m.work_area(), m.scale_factor());
+        // Windows counts in dots. A Mac counts in points, whatever the screen.
+        let mac = cfg!(target_os = "macos");
+        let points = |m: &tauri::Monitor, v: i32| if mac { (v as f64 / m.scale_factor()).round() as i32 } else { v };
+        let Some(m) = w.available_monitors().unwrap_or_default().into_iter().find(|m| { let (p, s) = (m.position(), m.size()); let (l, t, w, h) = (points(m, p.x), points(m, p.y), points(m, s.width as i32), points(m, s.height as i32)); x >= l && y >= t && x < l + w && y < t + h }) else { return };
+        let (a, sc) = (m.work_area(), if mac { 1.0 } else { m.scale_factor() });
+        let p = |v: i32| points(&m, v);
         let (cw, ch) = ((CLIPS.0 * sc) as i32, (CLIPS.1 * sc) as i32);
-        let _ = w.set_size(tauri::PhysicalSize::new(cw as u32, ch as u32));
+        if !mac { let _ = w.set_size(tauri::PhysicalSize::new(cw as u32, ch as u32)); }
         let fit = |v: i32, lo: i32, len: i32, size: i32| v.min(lo + len - size - 8).max(lo + 8);
-        let _ = w.set_position(PhysicalPosition::new(fit(x - cw / 3, a.position.x, a.size.width as i32, cw), fit(y + 14, a.position.y, a.size.height as i32, ch)));
+        let (l, t) = (fit(x - cw / 3, p(a.position.x), p(a.size.width as i32), cw), fit(y + 14, p(a.position.y), p(a.size.height as i32), ch));
+        let _ = w.set_position(if mac { tauri::Position::Logical(tauri::LogicalPosition::new(l as f64, t as f64)) } else { PhysicalPosition::new(l, t).into() });
     }
 
     // ---- windows
     fn show_hub(&self) {
+        win::in_dock(&self.h, true);
         if let Some(w) = self.h.get_webview_window("hub") { let _ = w.unminimize(); let _ = w.show(); let _ = w.set_focus(); return; }
         let h = self.h.clone();
         std::thread::spawn(move || { // building a window from the main thread's event handler would deadlock
-            let _ = WebviewWindowBuilder::new(&h, "hub", WebviewUrl::App("index.html".into())).title("Kontho").inner_size(1080.0, 740.0).min_inner_size(820.0, 560.0).center().decorations(false).shadow(true).visible(win::on_screen()).focused(win::on_screen()).build();
+            let _ = frame(WebviewWindowBuilder::new(&h, "hub", WebviewUrl::App("index.html".into()))).title("Kontho").inner_size(1080.0, 740.0).min_inner_size(820.0, 560.0).center().visible(win::on_screen()).focused(win::on_screen()).build();
         });
     }
     fn open_notepad(&self) {
@@ -450,13 +456,19 @@ impl App {
             return;
         }
         let h = self.h.clone();
-        std::thread::spawn(move || { let _ = WebviewWindowBuilder::new(&h, "notepad", WebviewUrl::App("index.html#notepad".into())).title("Kontho scratchpad").inner_size(420.0, 460.0).min_inner_size(300.0, 240.0).always_on_top(true).decorations(false).shadow(true).build(); });
+        std::thread::spawn(move || { let _ = frame(WebviewWindowBuilder::new(&h, "notepad", WebviewUrl::App("index.html#notepad".into()))).title("Kontho scratchpad").inner_size(420.0, 460.0).min_inner_size(300.0, 240.0).always_on_top(true).build(); });
     }
     fn apply(&self, s: &Settings) {
         win::set_bindings(&s.shortcuts, &s.mouse_button);
         self.bar.look(look(s));
     }
 }
+type Builder<'a> = WebviewWindowBuilder<'a, tauri::Wry, AppHandle>;
+/// The page draws its own title bar. On a Mac the three round buttons stay those of the system.
+#[cfg(not(target_os = "macos"))]
+fn frame(b: Builder) -> Builder { b.decorations(false).shadow(true) }
+#[cfg(target_os = "macos")]
+fn frame(b: Builder) -> Builder { b.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true) }
 fn look(s: &Settings) -> Look {
     Look { glow: s.bar_look == "glow", color: s.bar_color.clone(), accent: s.accent.clone(), place: s.bar_place.clone(), show: s.show_bar, keys: s.shortcuts.get("dictate").map(|k| k.split('+').map(Into::into).collect()).unwrap_or_default() }
 }
@@ -467,7 +479,7 @@ fn rest() -> Duration { Duration::from_secs(if win::dry().is_some() { std::env::
 const CLIPS: (f64, f64) = (430.0, 540.0);
 /// The calling app that is using the microphone, if any. Browsers only count when a call page is in front.
 fn calling_app() -> Option<String> {
-    const APPS: &[(&str, &str)] = &[("zoom", "Zoom"), ("ms-teams", "Teams"), ("msteams", "Teams"), ("teams.exe", "Teams"), ("slack", "Slack"), ("discord", "Discord"), ("webex", "Webex"), ("ciscocollab", "Webex"), ("skype", "Skype"), ("whatsapp", "WhatsApp"), ("telegram", "Telegram"), ("signal", "Signal")];
+    const APPS: &[(&str, &str)] = &[("zoom", "Zoom"), ("ms-teams", "Teams"), ("msteams", "Teams"), ("teams.exe", "Teams"), ("microsoft teams", "Teams"), ("facetime", "FaceTime"), ("avconferenced", "FaceTime"), ("slack", "Slack"), ("discord", "Discord"), ("webex", "Webex"), ("ciscocollab", "Webex"), ("skype", "Skype"), ("whatsapp", "WhatsApp"), ("telegram", "Telegram"), ("signal", "Signal")];
     let users = if win::dry().is_some() { std::env::var("KONTHO_FAKE_CALL").ok().and_then(|f| std::fs::read_to_string(f).ok()).unwrap_or_default().split_whitespace().map(Into::into).collect() } else { win::microphone_users() };
     if let Some(a) = APPS.iter().find(|a| users.iter().any(|u| u.contains(a.0))) { return Some(a.1.into()); }
     if !users.iter().any(|u| win::BROWSERS.contains(&u.as_str())) { return None; }
@@ -492,12 +504,15 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
 }
 /// Tests only: press keys, as the keyboard would.
 #[tauri::command(async)] fn rehearse(keys: String) -> Res<()> { if win::dry().is_none() { return Err("Only for tests.".into()); } win::rehearse(&keys); Ok(()) }
+/// What the system lets Kontho do, for the page that explains it. Nothing on Windows, which does not ask.
+#[tauri::command(async)] fn permissions() -> Value { win::permissions() }
+#[tauri::command(async)] fn permit(what: String) -> Res<()> { win::permit(&what) }
 #[tauri::command] fn get_state(a: A) -> Value {
     let s = a.cfg();
     json!({"settings": s, "langs": CATALOG.langs, "packs": CATALOG.packs, "installed": a.engine.installed(), "included": a.engine.included(), "missing": a.engine.missing(&s.languages).iter().map(|f| &f.id).collect::<Vec<_>>(),
         "mics": audio::microphones(), "meeting": a.meeting.lock().as_ref().map(|m| json!({"id": m.id, "started": m.started})), "clips": a.clips.stats().unwrap_or_default(), "focus": *a.focus.lock(), "speakerModel": a.speaker_file().is_file(),
         "llm": {"models": llm::MODELS, "installed": a.llm.installed(), "ready": a.llm.ready(&s), "device": a.llm.device()},
-        "dataDir": a.store.dir, "version": env!("CARGO_PKG_VERSION"), "rival": win::rival()})
+        "dataDir": a.store.dir, "version": env!("CARGO_PKG_VERSION"), "rival": win::rival(), "os": std::env::consts::OS, "permissions": win::permissions()})
 }
 #[tauri::command] fn save_settings(a: A, settings: Settings) -> Res<()> {
     if settings.languages.is_empty() { return Err("Keep at least one language.".into()); }
@@ -653,7 +668,7 @@ fn data_url(kind: &str, b: &[u8]) -> Res<String> { use base64::Engine as _; Ok(f
 #[tauri::command(async)] fn clip_rewrite(a: A, id: i64, instruction: String) -> Res<()> {
     let (s, t) = (a.cfg(), a.clips.text(id)?);
     let new = match text::simple_command(&instruction, &t) { Some(t) => t, None => llm::command(&a.llm, &s, &instruction, &t)? };
-    let new = a.clips.add(&clip::Copied { text: new, ..Default::default() }, "kontho.exe")?.ok_or("Nothing came back.")?;
+    let new = a.clips.add(&clip::Copied { text: new, ..Default::default() }, win::OWN)?.ok_or("Nothing came back.")?;
     clip_paste(a, vec![new], String::new(), true)
 }
 #[tauri::command] fn clips_hide(a: A) { if let Some(w) = a.h.get_webview_window("clips") { let _ = w.hide(); } }
@@ -692,19 +707,20 @@ pub fn run() {
     // Tests run several copies side by side.
     if win::dry().is_none() { builder = builder.plugin(tauri_plugin_single_instance::init(|h, _, _| if let Some(a) = h.try_state::<Arc<App>>() { a.show_hub() })); }
     builder
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, download_models, remove_model, history, edit_history, delete_history, clear_history, retry_history, history_audio, dictionary, save_word, star_word,
+        .invoke_handler(tauri::generate_handler![get_state, permissions, permit, save_settings, download_models, remove_model, history, edit_history, delete_history, clear_history, retry_history, history_audio, dictionary, save_word, star_word,
             snippets, save_snippet, remove, notes, save_note, insights, start_meeting, stop_meeting, meetings, meeting, save_meeting, summarise_meeting, polish_text, rename_speaker, slide_list, slide, delete_slide, upcoming, check_calendar, set_focus, llm_download, llm_pause, llm_remove, llm_try, speaker_download,
             clips, clip_stats, clip_text, clip_image, clip_add, clip_pin, clip_organise, clip_edit, clip_delete, clip_clear, clip_paste, clip_rewrite, clips_hide, export_data, import_data, copy_text, control, bar_demo, open_link, rehearse, capture_shortcut, open_hub])
         .setup(move |t| {
             let h = t.handle().clone();
             let dir = std::env::var_os("KONTHO_DATA").map(Into::into).map_or_else(|| h.path().app_data_dir(), Ok)?;
             win::go_first();
+            win::in_dock(&h, false);
             let store = Store::open(&dir)?;
             let _ = crate::LOG.set(dir.join("kontho.log"));
             log(&format!("Kontho {} started", env!("CARGO_PKG_VERSION")));
             let s = store.settings();
             let _ = store.apply_retention(&s.retention);
-            let engine = Engine::new(dir.join("models"), std::env::current_exe()?.with_file_name("speech"));
+            let engine = Engine::new(dir.join("models"), win::beside("speech"));
             let (llm, clips) = (Llm::new(dir.join("models")), Clips::open(&dir)?);
             let _ = clips.prune(&s);
             let tx = hot2.clone();
@@ -738,7 +754,8 @@ pub fn run() {
                 if s.open_at_login && win::dry().is_none() { let _ = win::open_at_login(true); } // the program may have moved
                 // Make sure that shortcuts arrive, and say so if they don't: a dead shortcut looks like a dead app.
                 if win::dry().is_some() && std::env::var_os("KONTHO_LISTEN").is_some() { std::thread::sleep(Duration::from_secs(3)); log(&format!("test: own window in front: {}", win::own_window_in_front())); }
-                if win::hears_keys() || { std::thread::sleep(Duration::from_secs(9)); win::hears_keys() } { log("shortcuts: checked, they arrive") } else { a.fail("Windows isn’t passing key presses to Kontho, so shortcuts won’t work. Quit Kontho from the tray icon and start it again.") }
+                if !win::allowed() { log("shortcuts: the user has not allowed them yet"); a.show_hub() }
+                else if win::hears_keys() || { std::thread::sleep(Duration::from_secs(9)); win::hears_keys() } { log("shortcuts: checked, they arrive") } else { a.fail(win::DEAF) }
             });
             let a = app.clone();
             std::thread::spawn(move || a.background());
@@ -748,6 +765,14 @@ pub fn run() {
         })
         .build(tauri::generate_context!())
         .expect("Kontho could not start")
-        .run(|_, ev| if let tauri::RunEvent::ExitRequested { api, code: None, .. } = ev { api.prevent_exit() }); // closing the window keeps the shortcut alive
+        .run(|h, ev| match ev {
+            tauri::RunEvent::ExitRequested { api, code: None, .. } => api.prevent_exit(), // closing the window keeps the shortcut alive
+            tauri::RunEvent::WindowEvent { label, event: tauri::WindowEvent::Destroyed, .. } if label == "hub" => win::in_dock(h, false),
+            #[cfg(target_os = "macos")] // a click on the icon in the Dock or in Finder, and Cmd+Q
+            tauri::RunEvent::Reopen { .. } => h.state::<Arc<App>>().show_hub(),
+            #[cfg(target_os = "macos")]
+            tauri::RunEvent::Exit => { let a = h.state::<Arc<App>>(); a.stop(true); if a.meeting.lock().is_some() { let _ = a.meeting_stop(); } }
+            _ => {}
+        });
     drop(hot);
 }

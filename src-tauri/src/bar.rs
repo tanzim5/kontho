@@ -524,7 +524,7 @@ impl Bar {
             }
         }).map_err(crate::store::e)?;
         let bell = ready.recv().map_err(crate::store::e)??;
-        if crate::win::dry().is_some() { println!("[bar window] {}", bell.0); }
+        if crate::win::dry().is_some() { println!("[bar window] {}", bell.id()); }
         Ok(Bar { tx, bell })
     }
     fn send(&self, c: Cmd) { let _ = self.tx.send(c); self.bell.ring(); }
