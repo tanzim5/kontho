@@ -138,9 +138,9 @@ impl App {
     #[allow(clippy::too_many_arguments)]
     fn finish(self: &Arc<Self>, o: asr::Outcome, s: &Settings, words: &[Rule], snippets: &[Rule], sh: &Mutex<Shared>, front: &Front, around: Option<mpsc::Receiver<Option<field::Around>>>, files: mpsc::Receiver<Vec<String>>) -> Res<()> {
         let (mode, stopped) = { let g = sh.lock(); (g.mode, g.stopped) };
-        log(&format!("dictation: {:.1} s of sound, {} words", o.audio.len() as f32 / asr::RATE as f32, crate::store::count_words(&o.text)));
+        let peak = o.audio.iter().fold(0f32, |a, b| a.max(b.abs()));
+        log(&format!("dictation: {:.1} s of sound, loudest {peak:.3}, {} words ({}){}", o.audio.len() as f32 / asr::RATE as f32, crate::store::count_words(&o.text), o.lang, if o.rescue.is_empty() { String::new() } else { format!(", from the {}", o.rescue) }));
         if o.text.trim().is_empty() {
-            let peak = o.audio.iter().fold(0f32, |a, b| a.max(b.abs()));
             return Err(if peak < 0.003 { "The microphone is silent. Is it muted?" } else { "I didn’t catch anything." }.into());
         }
         if mode == Mode::Command { return self.command(&o, s, front, stopped); }

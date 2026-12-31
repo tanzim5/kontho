@@ -26,7 +26,7 @@ pub static CATALOG: LazyLock<Catalog> = LazyLock::new(|| serde_json::from_str(in
 pub enum Msg { Audio(Vec<f32>), Stop, Cancel }
 
 #[derive(Default, Debug, Clone)]
-pub struct Outcome { pub text: String, pub lang: String, pub audio: Vec<f32>, pub cancelled: bool }
+pub struct Outcome { pub text: String, pub lang: String, pub audio: Vec<f32>, pub cancelled: bool, /** Which second try found the words, if one was needed. */ pub rescue: &'static str }
 
 /// `dir` holds downloaded models, `included` the ones that came with the installer (English and Bengali).
 pub struct Engine { dir: PathBuf, included: PathBuf, loaded: Mutex<Vec<(String, Arc<Models>)>>, lid: Mutex<Option<Arc<tinyasr::lid::Model>>> }
@@ -120,14 +120,34 @@ impl Engine {
     }
 
     /// A finished recording, in one go.
-    pub fn transcribe(&self, audio: &[f32], langs: &[String], phrases: &[String]) -> Res<(String, String)> {
+    pub fn transcribe(&self, audio: &[f32], langs: &[String], phrases: &[String]) -> Res<(String, String)> { self.whole(&louder(audio), langs, phrases, tinyasr::DEFAULT_BEAM) }
+    fn whole(&self, audio: &[f32], langs: &[String], phrases: &[String], beam: usize) -> Res<(String, String)> {
         let lang = match langs { [] => "en".into(), [l] => l.clone(), _ => self.detect(audio, langs)?.map_or(langs[0].clone(), |x| x.0) };
         let m = self.models(&lang)?;
-        let mut t = Transcription::new(&m, &lang, tinyasr::DEFAULT_BEAM)?;
+        let mut t = Transcription::new(&m, &lang, beam)?;
         t.set_context_phrases(&phrases.iter().map(String::as_str).collect::<Vec<_>>(), BIAS);
         t.push(audio);
         t.finish();
         Ok((join(&t.flatten().collect::<Vec<_>>()), lang))
+    }
+
+    /// The careful last pass sometimes writes nothing, or loses half a sentence, where the live pass had heard the words
+    /// (a weak microphone, a noisy room, another language than expected). Words the user has seen never just vanish:
+    /// a simpler search tries again, and if that fails too, what was shown is what counts.
+    fn keep(&self, mut o: Outcome, shown: (String, String), phrases: &[String]) -> Outcome {
+        let size = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).count();
+        let want = size(&shown.0);
+        if want == 0 || size(&o.text) * 2 >= want { return o }
+        if o.audio.len() < RATE * 180 {
+            let x = louder(&o.audio);
+            let mut langs = vec![shown.1.clone()];
+            if !o.lang.is_empty() && o.lang != shown.1 { langs.push(o.lang.clone()) }
+            for l in langs {
+                if let Ok((t, l)) = self.whole(&x, &[l], phrases, 1) { if size(&t) * 2 >= want { return Outcome { text: t, lang: l, rescue: "second try", ..o } } }
+            }
+        }
+        (o.text, o.lang, o.rescue) = (shown.0, shown.1, "live words");
+        o
     }
 
     /// Recognise while the user speaks: `partial` gets the words as they come, and almost nothing is left to compute at the end.
@@ -138,6 +158,7 @@ impl Engine {
         let mut lang = if one { Some(langs.first().map_or("en".to_string(), Clone::clone)) } else { None };
         // When to listen for the language (again): a first guess at once, so that words show up right away, then a few more looks.
         let (mut look, mut doubt) = (RATE / 2, false);
+        let mut shown = (String::new(), String::new()); // the words on screen, and their language
         'again: loop {
             let m = match &lang { Some(l) => Some(self.models(l)?), None => None };
             // low_cpu spaces out the preview's re-decodes; the clock lets a fast PC do them more often than a slow one.
@@ -151,7 +172,7 @@ impl Engine {
                 // Small bites, so that "stop" is noticed at once even with a backlog.
                 let to = audio.len().min(fed + RATE / 2);
                 if let Some(s) = &mut s { if to > fed {
-                    if let Some(t) = apply(s.push(&audio[fed..to]), &mut done) { if !t.is_empty() { partial(&t) } }
+                    if let Some(t) = apply(s.push(&audio[fed..to]), &mut done) { if !t.is_empty() { partial(&t); shown = (t, lang.clone().unwrap_or_default()) } }
                     fed = to;
                 } } else { fed = audio.len() }
                 let mut stop = false;
@@ -172,11 +193,11 @@ impl Engine {
                     if let (Some(s), Some(l), false) = (&mut s, &lang, len < RATE * 30 || (behind > RATE && len < RATE * 180)) {
                         apply(s.push(&audio[fed..]), &mut done);
                         apply(s.finish(), &mut done);
-                        return Ok(Outcome { text: join(&done), lang: l.clone(), audio, cancelled: false });
+                        return Ok(self.keep(Outcome { text: join(&done), lang: l.clone(), audio, ..Default::default() }, shown, phrases));
                     }
                     let settled = lang.filter(|_| one || len > RATE * 12);
                     let (text, lang) = match settled { Some(l) => self.transcribe(&audio, &[l], phrases)?, None => self.transcribe(&audio, langs, phrases)? };
-                    return Ok(Outcome { text, lang, audio, cancelled: false });
+                    return Ok(self.keep(Outcome { text, lang, audio, ..Default::default() }, shown, phrases));
                 }
                 if !one && audio.len() >= look && look <= RATE * 12 {
                     let found = self.detect(&audio, langs)?.map(|x| x.0);
@@ -237,6 +258,15 @@ impl Engine {
 }
 
 pub fn lang_name(code: &str) -> &str { CATALOG.langs.iter().find(|l| l.code == code).map_or(code, |l| &l.name) }
+
+/// A quiet microphone, brought up to the level of normal speech: the last pass overlooks speech that is very faint.
+fn louder(x: &[f32]) -> std::borrow::Cow<'_, [f32]> {
+    let mut v: Vec<f32> = x.chunks(RATE / 50).map(|c| (c.iter().map(|x| x * x).sum::<f32>() / c.len() as f32).sqrt()).collect();
+    v.sort_by(f32::total_cmp);
+    let loud = v.get(v.len() * 95 / 100).copied().unwrap_or(0.0);
+    let gain = 0.1 / loud.max(0.002);
+    if loud < 2e-4 || gain < 1.5 { x.into() } else { x.iter().map(|x| (x * gain).clamp(-1.0, 1.0)).collect::<Vec<_>>().into() }
+}
 
 /// Fold events into the committed words; returns the text to preview when it changed.
 fn apply(ev: Vec<Event>, done: &mut Vec<Word>) -> Option<String> {
@@ -311,5 +341,63 @@ mod tests {
             let mut lag: Vec<f32> = ends.iter().enumerate().filter_map(|(i, e)| seen.iter().find(|x| x.1 > i).map(|x| x.0 - e)).collect(); let n = lag.len(); lag.sort_by(f32::total_cmp);
             println!("   {} live: first words at {:.2}s (the first one ended at {:.2}s), {} updates, word lag median {:.2}s, worst tenth {:.2}s; finished {:?} after the end\n   {}", f, seen[0].0, ends[0], seen.len(), lag[n / 2], lag[n * 9 / 10], after, o.text);
         }); });
+    }
+    #[test] fn words_that_were_shown_are_never_lost() {
+        let en = Engine::new(std::env::temp_dir().join("kontho-none"), Path::new(env!("CARGO_MANIFEST_DIR")).join("speech"));
+        let o = |t: &str| Outcome { text: t.into(), lang: "en".into(), audio: vec![0.0; RATE], ..Default::default() };
+        let shown = || ("We meet at ten tomorrow.".to_string(), "bn".to_string());
+        for t in ["", "We"] { let r = en.keep(o(t), shown(), &[]); assert_eq!((r.text.as_str(), r.lang.as_str(), r.rescue), ("We meet at ten tomorrow.", "bn", "live words")); }
+        let r = en.keep(o("We met at ten."), shown(), &[]); assert_eq!((r.text.as_str(), r.rescue), ("We met at ten.", "")); // the last pass knows better
+        assert_eq!(en.keep(o(""), Default::default(), &[]).text, "");
+        assert_eq!(en.transcribe(&vec![0.0; RATE], &["en".into(), "bn".into()], &[]).unwrap().0, "");
+    }
+    #[test] fn weak_microphones_are_lifted() {
+        let tone = |g: f32| (0..RATE).map(|i| (i as f32 * 0.2).sin() * g).collect::<Vec<_>>();
+        let top = |x: &[f32]| louder(x).iter().fold(0f32, |a, b| a.max(b.abs()));
+        assert!((0.12..0.16).contains(&top(&tone(0.01))));
+        assert_eq!((top(&tone(0.5)), top(&tone(0.0001)), louder(&[]).len()), (top(&tone(0.5)), top(&tone(0.0001)), 0));
+        assert!(matches!(louder(&tone(0.5)), std::borrow::Cow::Borrowed(_)) && matches!(louder(&tone(0.0001)), std::borrow::Cow::Borrowed(_)));
+    }
+    /// Words were shown while speaking, and then nothing came out.
+    #[test] #[ignore] fn shown_then_lost() {
+        let en = Engine::new(std::env::temp_dir().join("kontho-none"), PathBuf::from("speech"));
+        let sets: [&[&str]; 3] = [&["en"], &["en", "bn"], &["bn"]];
+        en.warm(&["en".into(), "bn".into()]);
+        let mut jobs = vec![];
+        for f in std::env::var("KONTHO_CLIPS").unwrap().split(';') {
+            let a = read_wav(f.as_ref()).unwrap();
+            for l in sets { for (gain, noise) in [(1.0f32, 0.0f32), (0.1, 0.0), (0.03, 0.0), (0.01, 0.0), (0.1, 0.01), (0.03, 0.004), (0.3, 0.05), (1.0, 0.1), (0.0, 0.003), (0.0, 0.03)] { for cut in [0usize, RATE * 3 / 2] {
+                let mut seed = 7u32; let n = if cut == 0 { a.len() } else { a.len().min(cut) };
+                let b: Vec<f32> = a[..n].iter().map(|x| { seed = seed.wrapping_mul(1664525).wrapping_add(1013904223); x * gain + (seed as f32 / u32::MAX as f32 - 0.5) * 2.0 * noise }).collect();
+                jobs.push((format!("{} {l:?} x{gain} noise {noise} {:.1} s", f.rsplit('/').next().unwrap(), n as f32 / RATE as f32), l.iter().map(|x| x.to_string()).collect::<Vec<_>>(), b));
+            } } }
+        }
+        let (n, next, lost, saved) = (jobs.len(), std::sync::atomic::AtomicUsize::new(0), Mutex::new(0), Mutex::new(0));
+        std::thread::scope(|sc| for _ in 0..std::env::var("W").map_or(4, |x| x.parse().unwrap()) { sc.spawn(|| loop {
+            let i = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst); let Some((name, l, a)) = jobs.get(i) else { break };
+            let (tx, rx) = std::sync::mpsc::channel(); let a2 = a.clone();
+            std::thread::spawn(move || { for c in a2.chunks(960) { std::thread::sleep(Duration::from_millis(20)); let _ = tx.send(Msg::Audio(c.to_vec())); } let _ = tx.send(Msg::Stop); });
+            let mut shown = String::new();
+            let o = en.live(l, &[], &rx, |t| shown = t.into()).unwrap();
+            let nw = |t: &str| t.chars().filter(|c| c.is_alphanumeric()).count();
+            if !o.rescue.is_empty() { *saved.lock() += 1; println!("SAVED {name} by {}: “{}”\n      shown “{shown}”", o.rescue, o.text); }
+            if nw(&o.text) * 2 < nw(&shown) { *lost.lock() += 1; println!("LOST {name}: shown “{shown}”"); }
+            if name.contains("x0 noise") && !o.text.is_empty() { println!("NOISE {name}: “{}” shown “{shown}”", o.text); }
+        }); });
+        println!("{} of {n} lost, {} saved", lost.lock(), saved.lock());
+        assert_eq!(*lost.lock(), 0);
+    }
+    /// Quiet recordings read like the clear one.
+    #[test] #[ignore] fn quiet_as_clear() {
+        let en = Engine::new(std::env::temp_dir().join("kontho-none"), PathBuf::from("speech")); let l: Vec<String> = vec!["en".into(), "bn".into()];
+        let words = |t: &str| t.split_whitespace().map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_lowercase()).collect::<Vec<_>>();
+        for f in std::env::var("KONTHO_CLIPS").unwrap().split(';') {
+            let a = read_wav(f.as_ref()).unwrap(); let clear = words(&en.whole(&a, &l, &[], 4).unwrap().0);
+            for g in [1.0f32, 0.1, 0.03, 0.01] {
+                let x: Vec<f32> = a.iter().map(|x| (x * g * 32767.0).round() / 32767.0).collect();
+                let miss = |t: (String, String)| { let w = words(&t.0); clear.iter().filter(|c| !w.contains(c)).count() };
+                println!("{} x{g}: of {} words missing {} before, {} now", f.rsplit('/').next().unwrap(), clear.len(), miss(en.whole(&x, &l, &[], 4).unwrap()), miss(en.transcribe(&x, &l, &[]).unwrap()));
+            }
+        }
     }
 }

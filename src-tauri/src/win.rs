@@ -381,6 +381,14 @@ fn deaf() -> bool { dry().is_some() && std::env::var_os("KONTHO_LISTEN").is_none
 /// Dry run (KONTHO_DRY, for tests): no key presses, no clipboard, no hooks. Its value stands in for the selected text.
 pub fn dry() -> Option<String> { std::env::var("KONTHO_DRY").ok() }
 static PASTING: Mutex<()> = Mutex::new(());
+/// Wait for a busy program (a slow computer, a page still loading) to get to the keys it was sent: until then it has not
+/// read the clipboard. Costs nothing when the program answers at once; gives up after 4 seconds.
+fn catch_up(h: HWND) -> Duration {
+    let t = Instant::now();
+    unsafe { SendMessageTimeoutW(h, WM_NULL, WPARAM(0), LPARAM(0), SMTO_NORMAL, 4000, None); }
+    if t.elapsed() > Duration::from_millis(50) { std::thread::sleep(Duration::from_millis(250)); } // it answers first and takes its keys next
+    t.elapsed()
+}
 /// Type text into the focused app through the clipboard, then put back what was on the clipboard.
 /// `typed` runs as soon as the keys are sent, before the wait that protects the clipboard.
 pub fn paste(t: &str, typed: impl FnOnce()) -> Res<()> {
@@ -389,9 +397,12 @@ pub fn paste(t: &str, typed: impl FnOnce()) -> Res<()> {
     release_modifiers();
     let old = save();
     let seq = write(&[(TEXT, utf16(t))], true, true)?;
+    let to = unsafe { GetForegroundWindow() };
     tap_keys(&[0xA2, 0x56]); // Ctrl+V
     typed();
     std::thread::sleep(Duration::from_millis(350)); // slow apps read the clipboard late
+    let late = catch_up(to);
+    if late > Duration::from_millis(50) { crate::log(&format!("paste: the app was busy for {} ms more", late.as_millis())); }
     if unsafe { GetClipboardSequenceNumber() } == seq { write(&old, false, true)?; } // unless the user copied something meanwhile
     Ok(())
 }
@@ -638,6 +649,25 @@ mod tests {
         let mut t = T::new();
         t.key(ALT, true, 0); t.key(SHIFT, true, 5); assert!(t.key(0x5A, true, 5));
         assert_eq!(t.out, [Action("pasteLast".into())]);
+    }
+    #[test] fn a_busy_program_is_waited_for() {
+        // a window of our own that does not look at its messages for a while, like a program on a slow computer
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || unsafe {
+            let h = CreateWindowExW(WINDOW_EX_STYLE(0), w!("STATIC"), w!(""), WINDOW_STYLE(0), 0, 0, 0, 0, Some(HWND_MESSAGE), None, None, None).unwrap();
+            for busy in [0, 700] {
+                tx.send(h.0 as isize).unwrap();
+                std::thread::sleep(Duration::from_millis(busy));
+                let t = Instant::now();
+                let mut m = MSG::default();
+                while t.elapsed() < Duration::from_millis(400) { while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { DispatchMessageW(&m); } std::thread::sleep(Duration::from_millis(1)); }
+            }
+        });
+        let ready = catch_up(HWND(rx.recv().unwrap() as _));
+        assert!(ready < Duration::from_millis(50), "{ready:?}");
+        let busy = catch_up(HWND(rx.recv().unwrap() as _));
+        assert!(busy > Duration::from_millis(800) && busy < Duration::from_millis(1500), "{busy:?}");
+        assert!(catch_up(HWND::default()) < Duration::from_millis(50)); // no window at all
     }
     #[test] fn file_lists() {
         let f = ["C:\\a b\\ছবি.png", "D:\\x"];

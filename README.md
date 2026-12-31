@@ -63,7 +63,12 @@ Your voice, your words and your meetings stay on your computer. Recordings are t
 ## Install
 
 1. Download the setup file from [Releases](https://github.com/tanzim5/kontho/releases/latest) and open it. It installs for your user only and asks for no administrator rights.
-2. The file is not signed with a paid certificate, so Windows may say "Windows protected your PC". If you got it from this page, choose **More info**, then **Run anyway**. The SHA-256 sum of the file is on the release page.
+2. Kontho is new and not yet signed with a certificate, so your browser and Windows do not know it and may stop you. That is about it being unknown, not about something found in it. If you got the file from this page:
+   - **Chrome** or **Edge** holds back the download: open the list of downloads (Ctrl+J) and choose to keep the file.
+   - **"Windows protected your PC"**: choose **More info**, then **Run anyway**.
+   - **Smart App Control blocked it**: this switch, found on some newer Windows 11 PCs, lets no unsigned app through and has no exception for a single app. Kontho cannot be installed there yet.
+
+   To be sure that you have the real file, compare its SHA-256 sum with the one on the release page.
 3. Kontho opens and asks which languages you speak and how it should look. Then try it right there.
 
 <div align="center">
