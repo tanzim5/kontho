@@ -30,6 +30,7 @@ case "read":
         return nil
     }
     print(find(AXUIElementCreateApplication(app.processIdentifier)) ?? "no text")
+case "menu": print(NSWorkspace.shared.menuBarOwningApplication?.localizedName ?? "nothing")
 case "front": print(NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing")
 default: print("?")
 }

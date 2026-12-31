@@ -49,6 +49,19 @@ fn microphone_allowed() -> &'static str {
 }
 /// Kontho lives in the menu bar. It is in the Dock only while its window is open.
 pub fn in_dock(h: &tauri::AppHandle, on: bool) { let _ = h.set_activation_policy(if on { tauri::ActivationPolicy::Regular } else { tauri::ActivationPolicy::Accessory }); }
+/// An app that was in front already when it moved into the Dock keeps the menus of the app before it. It gets its own when it comes to
+/// the front once more, so go to the Dock and back.
+pub fn own_menus() {
+    let me = std::process::id() as i32;
+    let main = |f: fn()| dispatch2::DispatchQueue::main().exec_async(move || autoreleasepool(|_| f()));
+    let wrong = || autoreleasepool(|_| front_app().is_some_and(|a| a.processIdentifier() == me) && NSWorkspace::sharedWorkspace().menuBarOwningApplication().is_some_and(|a| a.processIdentifier() != me));
+    std::thread::sleep(Duration::from_millis(250));
+    if !wrong() { return }
+    main(|| if let Some(d) = NSRunningApplication::runningApplicationsWithBundleIdentifier(ns_string!("com.apple.dock")).firstObject() { d.activateWithOptions(NSApplicationActivationOptions(0)); });
+    std::thread::sleep(Duration::from_millis(120));
+    #[allow(deprecated)] // the newer way only asks, and is told no here
+    main(|| if let Some(m) = objc2::MainThreadMarker::new() { NSApplication::sharedApplication(m).activateIgnoringOtherApps(true) });
+}
 /// A window without the three round buttons
 pub fn bare(w: &tauri::WebviewWindow) {
     let w = w.clone();

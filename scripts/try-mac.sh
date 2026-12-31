@@ -53,6 +53,7 @@ if [ "$part" = keys ]; then
   sleep 4; echo "at rest:"; load
   open "$app"; sleep 4; shot window
   check "the window has the keyboard" "$("$out/keys" front)" "kontho"
+  check "the menus are its own" "$("$out/keys" menu)" "kontho"
   "$out/keys" press cmd 13; sleep 2; check "Cmd+W closes it" "$("$out/keys" front)" "^(textedit|finder)$"
   echo "after the window:"; load
 fi
@@ -77,10 +78,10 @@ if [ "$part" = sound ]; then
   check "a meeting hears the others" "$(sqlite3 "$db" "SELECT text FROM segments WHERE speaker='Others'" | tr '\n' ' ')" "plan"
   check "a meeting hears you" "$(sqlite3 "$db" "SELECT text FROM segments WHERE speaker='You'" | tr '\n' ' ')" "plan"
   find "$out/data" -name '*.jpg' | xargs ls -l; check "a picture of the screen is kept when asked for" "$(find "$out/data" -name '*.jpg' | head -1)" jpg
-  pkill -x kontho; sleep 1; settings '{"rev":5,"onboarded":true,"callPrompt":false}'
+  pkill -x kontho; sleep 1; settings '{"rev":5,"onboarded":true,"callPrompt":false,"barLook":"glow","mic":"BlackHole 2ch"}'
   open --env KONTHO_DATA="$out/data" "$app" --args --hidden; sleep 10; open -a TextEdit; sleep 1
   muted() { osascript -e 'output muted of (get volume settings)'; }
-  before=$(muted); ("$out/keys" hold 63 4 &) ; sleep 2.5; during=$(muted); sleep 5
+  before=$(muted); ("$out/keys" hold 63 4 &) ; sleep 2.5; during=$(muted); shot glow; sleep 5
   check "other sound is muted while you speak, and comes back" "$before $during $(muted)" "false true false"
 fi
 finish

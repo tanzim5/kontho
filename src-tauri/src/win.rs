@@ -29,6 +29,7 @@ pub fn permit(_what: &str) -> Res<()> { Ok(()) }
 /// A program window is always in the taskbar, and draws its own frame: nothing to do. A Mac needs both.
 pub fn in_dock(_: &tauri::AppHandle, _: bool) {}
 pub fn bare(_: &tauri::WebviewWindow) {}
+pub fn own_menus() {}
 pub fn allowed() -> bool { true }
 
 static THREAD: AtomicU32 = AtomicU32::new(0);

@@ -448,7 +448,7 @@ impl App {
         let h = self.h.clone();
         std::thread::spawn(move || { // building a window from the main thread's event handler would deadlock
             let _ = frame(WebviewWindowBuilder::new(&h, "hub", WebviewUrl::App("index.html".into()))).title("Kontho").inner_size(1080.0, 740.0).min_inner_size(820.0, 560.0).center().visible(win::on_screen()).focused(win::on_screen()).build()
-                .map(|w| if cfg!(target_os = "macos") && win::on_screen() { let _ = w.set_focus(); }); // a Mac leaves the keyboard with the app before
+                .map(|w| if cfg!(target_os = "macos") && win::on_screen() { let _ = w.set_focus(); win::own_menus() }); // a Mac leaves the keyboard with the app before
         });
     }
     fn open_notepad(&self) {
