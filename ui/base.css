@@ -8,7 +8,7 @@
 /* One hue makes a whole theme; "paper" is mixed by hand */
 :root[data-accent=forest]{--hue:158;--tone:.85}:root[data-accent=plum]{--hue:300}:root[data-accent=rose]{--hue:8}:root[data-accent=graphite]{--tone:.06}
 :root[data-accent=paper]{--bg:#f3efe6;--panel:#fffdf8;--raise:#faf6ed;--ink:#1f1c17;--soft:#6b6458;--line:#e5ddcd;--accent:#c4593a;--accent-ink:#a5452a;--tint:#f7e6dc;--good:#3f7a4f;--on:#fffdf8}
-:root{--serif:"EB Garamond",Georgia,"Nirmala UI",serif;--sans:Figtree,"Segoe UI","Nirmala UI",sans-serif;--ease:cubic-bezier(.2,.9,.25,1);color-scheme:light}
+:root{--serif:"EB Garamond",Georgia,"Nirmala UI","Kohinoor Bangla",serif;--sans:Figtree,"Segoe UI","Nirmala UI","Kohinoor Bangla",sans-serif;--ease:cubic-bezier(.2,.9,.25,1);color-scheme:light}
 :root[data-accent=paper][data-theme=dark]{--bg:#171512;--panel:#211e1a;--raise:#2a2621;--ink:#f3ede1;--soft:#aca393;--line:#38332b;--accent:#e0805c;--accent-ink:#f0a184;--tint:#3a261d;--good:#7dbb8c;--on:#1b1815;color-scheme:dark}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;font:400 14px/1.5 var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased;overflow:hidden;cursor:default;user-select:none}

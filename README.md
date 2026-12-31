@@ -77,6 +77,12 @@ Your voice, your words and your meetings stay on your computer. Recordings are t
 
 You need 64-bit Windows 10 or 11 and about 200 MB of space. No graphics card is needed: Kontho uses what your processor offers, down to plain SSE2. The windows of the app use Microsoft's WebView2, which Windows 11 and most Windows 10 PCs already have; if it is missing, setup fetches it from Microsoft once.
 
+### On a Mac
+
+The Mac version is new: it passes its automatic tests, but few people have used it on a Mac of their own. It needs macOS 14.6 or later and Apple silicon. There is no download on the release page yet: build it (below), or, signed in to GitHub, take the disk image from the latest finished run of the [Mac workflow](https://github.com/tanzim5/kontho/actions/workflows/mac.yml).
+
+Kontho is not signed with a paid Apple certificate, so the first time macOS refuses to open it. Go to System Settings, Privacy & Security, and choose **Open Anyway**. Kontho then shows which permissions it needs: Microphone and Accessibility. After an update macOS may ask for Accessibility again: remove Kontho from that list and add it anew. At your first meeting it asks to listen to the sound of the Mac, and if you want pictures of shared slides, to record the screen; macOS repeats that last question now and then.
+
 ## Use
 
 | Keys | What happens |
@@ -94,9 +100,26 @@ You need 64-bit Windows 10 or 11 and about 200 MB of space. No graphics card is 
 
 All of them can be changed in Settings. Drag the voice bar to move it to another edge of the screen, or right-click it to hide it for an hour.
 
+On a Mac they are:
+
+| Keys | What happens |
+|---|---|
+| Hold Fn | Dictate |
+| Tap Fn twice, or Fn+Space | Hands-free; press again to finish |
+| Esc | Cancel |
+| Hold Fn+Ctrl | Say what to do with the selected text |
+| Ctrl+Cmd+V / Ctrl+Cmd+C | Paste / copy the last transcript |
+| Ctrl+Option+1 | Polish selected text |
+| Ctrl+Option+2 | Turn selected text into a prompt for an AI |
+| Ctrl+Option+S | Scratchpad |
+| Ctrl+Option+M | Start or stop meeting notes |
+| Ctrl+Option+V | Clipboard history |
+
+If the Fn key also opens the emoji window, set "Press 🌐 key to" to "Do Nothing" in the Mac's Keyboard settings.
+
 For selected text, command mode does upper/lower/title/sentence case, bullets, numbered lists, joining lines and quoting by itself. Anything else needs the language model (Settings, AI writer).
 
-In the clipboard popup: type to search, Enter pastes, Shift+Enter pastes plain text, Ctrl+1 to 9 pastes that row, Shift+Up/Down selects several, Tab opens the actions, Ctrl+P pins, Del deletes. Clips that a password manager marks as private are never kept. Copied pictures are kept only if you turn that on in Settings, Clipboard.
+In the clipboard popup: type to search, Enter pastes, Shift+Enter pastes plain text, Ctrl+1 to 9 pastes that row, Shift+Up/Down selects several, Tab opens the actions, Ctrl+P pins, Del deletes. On a Mac it is Cmd instead of Ctrl, and Cmd+Delete deletes. Clips that a password manager marks as private are never kept. Copied pictures are kept only if you turn that on in Settings, Clipboard.
 
 ## The AI writer
 
@@ -131,6 +154,16 @@ npx @tauri-apps/cli@2 build
 
 The installer lands in `src-tauri/target/release/bundle/nsis`. To build, install and start Kontho in one go, use `./scripts/ship.ps1` instead.
 
+On a Mac you need Rust, Node, CMake, Xcode's command line tools and PowerShell (`pwsh`, only for the second step):
+
+```sh
+sh scripts/build-llm.sh
+pwsh scripts/get-speech.ps1
+npx @tauri-apps/cli@2 build
+```
+
+The disk image lands in `src-tauri/target/release/bundle/dmg`. `.github/workflows/mac.yml` does the same on GitHub, runs the tests on both systems, and tries the finished app with real key presses (`scripts/try-mac.sh`).
+
 ## Layout
 
 | Path | |
@@ -139,24 +172,25 @@ The installer lands in `src-tauri/target/release/bundle/nsis`. To build, install
 | `src-tauri/src/audio.rs` | microphone and system-sound capture, resampling, sounds, mute |
 | `src-tauri/src/text.rs` | clean-up, lists, snippets, dictionary, styles, voice edits |
 | `src-tauri/src/ramble.rs`, `train/ramble.py` | takes out rambling; how its model was trained |
-| `src-tauri/src/win.rs` | global shortcuts, pasting, foreground app |
+| `src-tauri/src/win.rs`, `mac.rs`, `common.rs` | global shortcuts, pasting, foreground app: Windows, Mac, and what both share |
+| `src-tauri/src/mac_sound.rs` | system sound, mute and who uses the microphone, on a Mac |
 | `src-tauri/src/app.rs` | dictation state machine, windows, tray, commands |
 | `src-tauri/src/llm.rs` | language model: downloads, helper process, prompts and checks on what comes back |
 | `src-tauri/src/clip.rs` | clipboard history database |
 | `src-tauri/src/diar.rs` | who is speaking, by voice |
 | `src-tauri/src/cal.rs` | calendars (iCalendar) |
 | `src-tauri/src/slides.rs` | pictures of shared slides |
-| `src-tauri/src/field.rs`, `ide.rs` | text around the cursor, file names in code editors |
+| `src-tauri/src/field.rs`, `field_win.rs`, `field_mac.rs`, `ide.rs` | text around the cursor, file names in code editors |
 | `src-tauri/src/store.rs` | SQLite: settings, history, notes, meetings |
 | `vendor/kontho-llm` | C++ bridge between Kontho and llama.cpp |
-| `src-tauri/src/bar.rs` | the voice bar: window, motion, light, words; how loud the voice is |
+| `src-tauri/src/bar.rs`, `bar_win.rs`, `bar_mac.rs` | the voice bar: motion, light, words, how loud the voice is; its window on each system |
 | `ui/hub.js`, `clips.js` | main window, clipboard popup |
 | `ui/wave.js` | the waves inside the main window |
 | `ui/color.js` | themes and colours |
 
 Tests: `cargo test --lib` in `src-tauri`. For a run without a microphone, set `KONTHO_FAKE_MIC` (and `KONTHO_FAKE_SYSTEM`) to a 16 kHz mono 16-bit WAV, and `KONTHO_DATA` to a scratch folder. Set `KONTHO_DRY` as well (its value stands in for the selected text) so that a test never presses keys or touches the clipboard while someone is using the computer. In such a run the windows stay hidden (`KONTHO_SHOW` shows them), and the `rehearse` command plays key presses through the real shortcut code. `KONTHO_LISTEN` turns on the real keyboard listener in such a run, and the log says whether keys arrive.
 
-If something doesn't work, `%APPDATA%\app.kontho.desktop\kontho.log` says what started, stopped or failed. It never contains what was said or typed.
+If something doesn't work, `%APPDATA%\app.kontho.desktop\kontho.log` (on a Mac `~/Library/Application Support/app.kontho.desktop/kontho.log`) says what started, stopped or failed. It never contains what was said or typed.
 
 ## Licence
 

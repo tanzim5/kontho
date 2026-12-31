@@ -5,7 +5,11 @@
 #include <list>
 #include <string>
 #include <vector>
+#ifdef _WIN32
 #define API extern "C" __declspec(dllexport)
+#else
+#define API extern "C" __attribute__((visibility("default")))
+#endif
 
 namespace {
 struct Saved { std::string prefix; std::vector<uint8_t> state; int n; };

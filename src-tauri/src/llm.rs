@@ -75,10 +75,10 @@ impl Llm {
         let key = (m.id.to_string(), s.llm_device.clone());
         if slot.as_mut().is_some_and(|w| w.key != key || !matches!(w.child.try_wait(), Ok(None))) { *slot = None; }
         if slot.is_none() {
-            use std::os::windows::process::CommandExt;
             let mode = match s.llm_device.as_str() { "cpu" => "1", "gpu" => "2", _ => "0" };
             let mut c = Command::new(std::env::current_exe().map_err(e)?);
-            c.arg("--llm-worker").arg(self.path(m)).arg(mode).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).creation_flags(0x0800_0000); // no console window
+            c.arg("--llm-worker").arg(self.path(m)).arg(mode).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null());
+            #[cfg(windows)] { use std::os::windows::process::CommandExt; c.creation_flags(0x0800_0000); } // no console window
             let mut child = c.spawn().map_err(e)?;
             let (tx, out) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
             let (t, rx) = std::sync::mpsc::channel();
@@ -203,7 +203,26 @@ pub fn title(l: &Llm, s: &Settings, summary: &str) -> Res<String> {
 mod ffi {
     use super::*;
     use std::ffi::{c_char, c_int, c_void, CStr, CString};
-    use windows::{core::{HSTRING, PCSTR}, Win32::System::LibraryLoader::*};
+    const MISSING: &str = "The AI writer engine is missing or damaged. Reinstall Kontho.";
+    /// The engine comes as a library with Kontho. It is loaded by its full path and nowhere else.
+    #[cfg(windows)]
+    mod library {
+        use super::*;
+        use windows::{core::{HSTRING, PCSTR}, Win32::{Foundation::HMODULE, System::LibraryLoader::*}};
+        pub fn dir() -> PathBuf { crate::win::beside("llm") }
+        pub unsafe fn load(dir: &Path) -> Res<HMODULE> { LoadLibraryExW(&HSTRING::from(dir.join("kontho_llm.dll").as_os_str()), None, LOAD_WITH_ALTERED_SEARCH_PATH).map_err(|x| format!("{MISSING} ({x})")) }
+        pub unsafe fn get(m: HMODULE, n: &CStr) -> Option<unsafe extern "system" fn() -> isize> { GetProcAddress(m, PCSTR(n.as_ptr() as _)) }
+    }
+    #[cfg(unix)]
+    mod library {
+        use super::*;
+        unsafe extern "C" { fn dlopen(file: *const c_char, mode: c_int) -> *mut c_void; fn dlsym(lib: *mut c_void, name: *const c_char) -> *mut c_void; }
+        /// Kontho.app/Contents/Frameworks, or next to the program while it is being built
+        pub fn dir() -> PathBuf { let exe = std::env::current_exe().unwrap_or_default(); let f = exe.parent().and_then(|p| p.parent()).unwrap_or(&exe).join("Frameworks"); if f.join(NAME).is_file() { f } else { crate::win::beside("llm") } }
+        const NAME: &str = "libkontho_llm.dylib";
+        pub unsafe fn load(dir: &Path) -> Res<*mut c_void> { let h = dlopen(CString::new(dir.join(NAME).to_string_lossy().as_bytes()).map_err(e)?.as_ptr(), 2 | 4); if h.is_null() { Err(MISSING.into()) } else { Ok(h) } }
+        pub unsafe fn get(m: *mut c_void, n: &CStr) -> Option<*mut c_void> { Some(dlsym(m, n.as_ptr())).filter(|p| !p.is_null()) }
+    }
     type Load = unsafe extern "C" fn(*const c_char, *const c_char, c_int, c_int, c_int, u64) -> *mut c_void;
     type Device = unsafe extern "C" fn(*mut c_void) -> *const c_char;
     type Piece = unsafe extern "C" fn(*const u8, c_int, *mut c_void) -> c_int;
@@ -215,13 +234,13 @@ mod ffi {
     }
     impl Lib {
         pub fn open(model: &Path, mode: i32) -> Res<Lib> {
-            let dir = std::env::current_exe().map_err(e)?.parent().unwrap().join("llm");
+            let dir = library::dir();
             let size = std::fs::metadata(model).map_err(e)?.len();
             // Cores that do the work, not hyper-threads; more than eight only fight over memory.
             let threads = std::thread::available_parallelism().map_or(2, |n| (n.get() / 2).clamp(1, 8)) as c_int;
             unsafe {
-                let m = LoadLibraryExW(&HSTRING::from(dir.join("kontho_llm.dll").as_os_str()), None, LOAD_WITH_ALTERED_SEARCH_PATH).map_err(|x| format!("The AI writer engine is missing or damaged. Reinstall Kontho. ({x})"))?;
-                let get = |n: &CStr| GetProcAddress(m, PCSTR(n.as_ptr() as _)).ok_or("The AI writer engine does not match this version of Kontho.");
+                let m = library::load(&dir)?;
+                let get = |n: &CStr| library::get(m, n).ok_or("The AI writer engine does not match this version of Kontho.");
                 let load: Load = std::mem::transmute(get(c"kllm_load")?);
                 let device: Device = std::mem::transmute(get(c"kllm_device")?);
                 let run: Run = std::mem::transmute(get(c"kllm_run")?);

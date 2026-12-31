@@ -1,0 +1,14 @@
+{
+  "bundle": {
+    "targets": ["app", "dmg"],
+    "icon": ["icons/icon.icns", "icons/icon.png"],
+    "resources": { "llm/*": null },
+    "macOS": {
+      "minimumSystemVersion": "14.6",
+      "frameworks": ["llm/libkontho_llm.dylib"],
+      "signingIdentity": "-",
+      "hardenedRuntime": false
+    },
+    "shortDescription": "Private voice dictation that runs on your own Mac"
+  }
+}

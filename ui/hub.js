@@ -1,6 +1,6 @@
 import { wave } from './wave.js';
 import { PILLS, FLOWS, THEMES, colors, dress, isColor, onDark, ramp, surprise } from './color.js';
-import { h, icon, nice, ago, bytes } from './dom.js';
+import { h, icon, nice, ago, bytes, MAC, CMD } from './dom.js';
 const { core: { invoke }, event: { listen }, window: { getCurrentWindow } } = window.__TAURI__;
 const win = getCurrentWindow();
 const ib = (n, label, onclick, on) => h('button.ic' + (on ? '.on' : ''), { title: label, 'aria-label': label, onclick }, icon(n));
@@ -79,14 +79,14 @@ const pages = {
   async style(root) {
     root.append(h('h1', {}, 'Style'), h('p.lede', {}, 'How finished text looks, depending on the app you’re in.'));
     const O = [['formal', 'Formal', 'Free at noon? Let me know.'], ['casual', 'Casual', 'Free at noon? Let me know'], ['veryCasual', 'Very casual', 'free at noon? let me know'], ['excited', 'Excited', 'Free at noon? Let me know!']];
-    for (const [k, t, d] of [['personal', 'Personal messages', 'WhatsApp, Telegram, Discord, Messenger'], ['work', 'Work messages', 'Slack, Teams, Notion, Word'], ['email', 'Email', 'Outlook, Gmail, Thunderbird'], ['other', 'Everything else', 'All other apps']]) {
+    for (const [k, t, d] of [['personal', 'Personal messages', MAC ? 'Messages, WhatsApp, Telegram, Discord' : 'WhatsApp, Telegram, Discord, Messenger'], ['work', 'Work messages', 'Slack, Teams, Notion, Word'], ['email', 'Email', MAC ? 'Mail, Gmail, Outlook' : 'Outlook, Gmail, Thunderbird'], ['other', 'Everything else', 'All other apps']]) {
       const o = h('div.opts', {}, ...O.map(([v, n, ex]) => h('button.opt', { 'aria-pressed': S.settings.styles[k] === v, onclick: quiet(async () => { await save({ styles: { ...S.settings.styles, [k]: v } }); o.querySelectorAll('button').forEach((x, i) => x.setAttribute('aria-pressed', O[i][0] === v)); }) }, h('b', {}, n), h('span', {}, ex))));
       root.append(h('h2', {}, t), h('span.soft.small', {}, d), o);
     }
-    root.append(h('h2', {}, 'App categories'), h('p.soft.small', {}, 'Tell Kontho what kind of app something is, by its program name.'));
-    const box = h('div'), name = h('input', { type: 'text', placeholder: 'app.exe', 'aria-label': 'Program name' }), sel = h('select', { style: 'width:auto', 'aria-label': 'Category' }, ...['personal', 'work', 'email', 'other'].map(x => h('option', {}, x)));
+    root.append(h('h2', {}, 'App categories'), h('p.soft.small', {}, 'Tell Kontho what kind of app something is, by its name.'));
+    const box = h('div'), name = h('input', { type: 'text', placeholder: MAC ? 'e.g. slack' : 'app.exe', 'aria-label': 'Program name' }), sel = h('select', { style: 'width:auto', 'aria-label': 'Category' }, ...['personal', 'work', 'email', 'other'].map(x => h('option', {}, x)));
     const draw = () => box.replaceChildren(h('div.chips', { style: 'margin:10px 0' }, ...Object.entries(S.settings.appCategories).map(([a, c]) => h('button.chip', { title: 'Remove', onclick: quiet(async () => { const m = { ...S.settings.appCategories }; delete m[a]; await save({ appCategories: m }); draw(); }) }, nice(a), h('small', {}, c), h('span', {}, '×')))));
-    root.append(box, h('div.row', {}, name, sel, btn('Add', quiet(async () => { if (!name.value.trim()) return; await save({ appCategories: { ...S.settings.appCategories, [name.value.trim().toLowerCase()]: sel.value } }); name.value = ''; draw(); })))); draw();
+    root.append(box, h('div.row', {}, name, sel, btn('Add', quiet(async () => { if (!name.value.trim()) return; await save({ appCategories: { ...S.settings.appCategories, [MAC ? exeName(name.value) : name.value.trim().toLowerCase()]: sel.value } }); name.value = ''; draw(); })))); draw();
   },
   async scratchpad(root) {
     root.append(h('div.row', {}, h('h1.grow', {}, 'Scratchpad'), h('span.soft.small', {}, ...keys(S.settings.shortcuts.scratchpad || '–'))), h('p.lede', {}, 'A place to think out loud. Click in and dictate.'));
@@ -266,14 +266,14 @@ function tags(k, placeholder, tidy = x => x.trim()) {
   const draw = () => box.replaceChildren(...S.settings[k].map(v => h('button.chip', { type: 'button', title: 'Remove', onclick: quiet(async () => { await save({ [k]: S.settings[k].filter(x => x !== v) }); draw(); }) }, k === 'focusSites' ? v : nice(v), h('span', {}, '×')))); draw();
   return h('form', { style: 'margin-top:8px', onsubmit: quiet(async e => { e.preventDefault(); const v = tidy(i.value); if (!v) return; if (!S.settings[k].includes(v)) await save({ [k]: [...S.settings[k], v] }); i.value = ''; draw(); }) }, box, h('div.row', { style: 'margin-top:9px' }, i, h('button.btn', {}, 'Add')));
 }
-const exeName = x => { x = x.trim().toLowerCase(); return x && !x.endsWith('.exe') ? x + '.exe' : x; };
+const exeName = x => { x = x.trim().toLowerCase(); return MAC ? x.replace(/\.app$/, '') : x && !x.endsWith('.exe') ? x + '.exe' : x; };
 async function focus(root) {
   const on = S.focus != null, left = h('div.t'), start = m => quiet(async () => { if (!S.settings.focusApps.length && !S.settings.focusSites.length) return toast('Add an app or website to block first.'); await call('set_focus', { minutes: m }); await load(); go('focus'); })();
   const tick = () => { if (main.current !== root && main.contains(root)) return clearInterval(iv); left.textContent = S.focus ? `${span(Math.max(0, (S.focus - Date.now()) / 1000))} left` : 'On until you stop it'; }, iv = on ? setInterval(tick, 1000) : 0; if (on) tick();
-  root.append(h('h1', {}, 'Focus'), h('p.lede', {}, 'Kontho minimises the apps and websites you choose while focus mode is on.'),
+  root.append(h('h1', {}, 'Focus'), h('p.lede', {}, `Kontho ${MAC ? 'hides' : 'minimises'} the apps and websites you choose while focus mode is on.`),
     h('div.hero', {}, h('div.grow', {}, on ? left : h('div.t', {}, 'Start focusing')), on ? btn('Stop', quiet(async () => { await call('set_focus', { minutes: null }); await load(); go('focus'); }), '.pri') : [btn('25 min', () => start(25), '.pri'), btn('50 min', () => start(50)), btn('Until I stop', () => start(0))]),
-    h('h2', {}, 'Blocked apps'), h('p.soft.small', {}, 'The program name, as Task Manager shows it.'), tags('focusApps', 'e.g. discord.exe', exeName),
-    h('h2', {}, 'Blocked websites'), h('p.soft.small', {}, 'A word from the page’s title. Kontho looks at the title of the open browser tab, so it minimises the whole browser window.'), tags('focusSites', 'e.g. YouTube'));
+    h('h2', {}, 'Blocked apps'), h('p.soft.small', {}, MAC ? 'The name of the app, as Finder shows it.' : 'The program name, as Task Manager shows it.'), tags('focusApps', MAC ? 'e.g. discord' : 'e.g. discord.exe', exeName),
+    h('h2', {}, 'Blocked websites'), h('p.soft.small', {}, 'A word from the page’s title. Kontho looks at the title of the open browser tab, so it ' + (MAC ? 'hides the whole browser.' : 'minimises the whole browser window.')), tags('focusSites', 'e.g. YouTube'));
   root.refresh = async w => { if (w === 'focus') { await load(); if (main.current === root) go('focus'); } };
 }
 /** A row of colours to choose from. `el.mark(v)` shows which one is on. */
@@ -319,10 +319,10 @@ const SECTIONS = [['general', 'General'], ['shortcuts', 'Shortcuts'], ['dictatio
 // The same words as PRIVACY.md. A test keeps the two alike.
 const POLICY = [
   ['The short version', 'Kontho runs on your computer. What you say, type and copy is never sent to me or to anyone else. There is no account, no server, no advertising, no analytics and no tracking.'],
-  ['What stays on your PC', 'Kontho keeps your transcripts (with the name of the app you were in), dictionary, snippets, notes, clipboard history and meeting notes in one folder on this computer, so that you can find them again. You choose for how long, and you can delete them, in Settings.', 'Sound recordings and copied pictures are not kept unless you turn that on. Passwords that a password manager marks as private are never kept.', 'A small log file notes what started, stopped or failed. It never contains your words, and it goes nowhere by itself.'],
+  ['What stays on your computer', 'Kontho keeps your transcripts (with the name of the app you were in), dictionary, snippets, notes, clipboard history and meeting notes in one folder on this computer, so that you can find them again. You choose for how long, and you can delete them, in Settings.', 'Sound recordings and copied pictures are not kept unless you turn that on. Passwords that a password manager marks as private are never kept.', 'A small log file notes what started, stopped or failed. It never contains your words, and it goes nowhere by itself.'],
   ['When Kontho uses the internet', 'Only when you ask it to: when you download an extra language, the AI writer or the speaker model (from Hugging Face), or when you add the web address of a calendar, which is then read again from time to time. As with any download, that site sees your internet address. Your words are never part of it.', 'Kontho does not look for updates by itself. The links on this page open in your browser.'],
   ['Microphone, keyboard and screen', 'The microphone is on only while you dictate or record a meeting. Kontho watches the keyboard only for its own shortcuts, and does not record what you type. To fit your words into a sentence, it looks at the text around the cursor and forgets it right away. If you then correct a name, Kontho adds that name to your dictionary; you can turn this off.', 'To offer meeting notes, it checks which app is using the microphone. In Focus, it reads the title of the window in front. Pictures of shared slides are taken only if you turn that on.', 'Meeting notes record other people too. Please tell them.'],
-  ['Removing everything', 'Delete transcripts in Settings, or uninstall Kontho and choose to delete its data.'],
+  ['Removing everything', 'Delete transcripts in Settings, or uninstall Kontho and choose to delete its data. On a Mac, delete the app and then the folder that Settings shows.'],
   ['Changes and questions', 'If this policy changes, the new version comes with the app and is on GitHub, where every change can be seen. Questions: @tanzim31 on X.'],
 ];
 async function settings(root, sec = 'general') {
@@ -334,7 +334,7 @@ async function settings(root, sec = 'general') {
       const look = looks();
       const chosen = [...s.languages], dl = downloader(), size = h('span.soft.small.grow'), ap = btn('Save languages', quiet(async () => { ap.disabled = true; try { await dl.run(chosen); await save({ languages: chosen }); toast('Languages saved'); if (main.current === root) go('settings', 'general'); } finally { ap.disabled = !chosen.length; upd(); } }), '.pri');
       const upd = () => { ap.disabled = !chosen.length; ap.textContent = toGet(chosen) ? `Download ${bytes(toGet(chosen))} and save` : 'Save languages'; size.textContent = !chosen.length ? 'Choose at least one.' : chosen.length > 1 ? 'Kontho detects which of these you’re speaking. Fewer means fewer mix-ups.' : 'One language is fastest and most accurate.'; };
-      root.append(h('h2', {}, 'Languages'), languagePicker(chosen, upd), h('div.row', { style: 'margin:12px 0' }, size, ap), dl.el, h('button.link.small', { onclick: () => document.body.append(welcome()) }, 'Show the welcome page again'), h('h2', {}, 'App'), pick('mic', 'Microphone', null, [['', 'Windows default'], ...S.mics.map(m => [m, m])]), sw('showBar', 'Show the voice bar', S.snoozed ? 'Hidden for an hour. Turn this off and on to have it back now.' : 'Drag it to another edge, or right-click it to hide it for an hour'), pick('barPlace', 'Where it sits', null, [['bottom', 'Bottom'], ['left', 'Left side'], ['right', 'Right side']]), look, ...barColors(look), sw('openAtLogin', 'Open when Windows starts'), pick('theme', 'Appearance', null, [['system', 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']]), h('div.set', {}, h('div', {}, 'Theme'), themes(look))); upd();
+      root.append(h('h2', {}, 'Languages'), languagePicker(chosen, upd), h('div.row', { style: 'margin:12px 0' }, size, ap), dl.el, h('button.link.small', { onclick: () => document.body.append(welcome()) }, 'Show the welcome page again'), h('h2', {}, 'App'), pick('mic', 'Microphone', null, [['', MAC ? 'The one your Mac uses' : 'Windows default'], ...S.mics.map(m => [m, m])]), sw('showBar', 'Show the voice bar', S.snoozed ? 'Hidden for an hour. Turn this off and on to have it back now.' : 'Drag it to another edge, or right-click it to hide it for an hour'), pick('barPlace', 'Where it sits', null, [['bottom', 'Bottom'], ['left', 'Left side'], ['right', 'Right side']]), look, ...barColors(look), sw('openAtLogin', MAC ? 'Open at login' : 'Open when Windows starts'), pick('theme', 'Appearance', null, [['system', MAC ? 'Match the Mac' : 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']]), h('div.set', {}, h('div', {}, 'Theme'), themes(look))); upd();
     },
     shortcuts() {
       root.append(h('p.soft.small', { style: 'margin-top:20px' }, 'Click one, then press the keys you want. Esc clears it.'), S.rival ? h('p', {}, `${S.rival} is running too and uses the same shortcuts. Quit one of the two, or both will type.`) : '');
@@ -342,12 +342,13 @@ async function settings(root, sec = 'general') {
         const b = keyButton(() => S.settings.shortcuts[k], v => save({ shortcuts: { ...S.settings.shortcuts, [k]: v } }));
         root.append(h('div.set', {}, h('div', {}, t, d && h('small', {}, d)), b));
       }
+      if (MAC && !(allowed(S.permissions) && S.permissions.globe)) root.append(h('h2', {}, 'What your Mac still asks'), asks());
       root.append(pick('mouseButton', 'Mouse button to dictate', 'Hold this button instead of the keys', [['none', 'None'], ['middle', 'Middle button'], ['back', 'Back button'], ['forward', 'Forward button']]));
     },
     dictation() {
       root.append(h('h2', {}, 'Writing'), pick('cleanup', 'Clean-up', 'All but “Off” also handle “scratch that”, “new line” and spoken lists. Smart works on English.', [['none', 'Off: exactly as heard'], ['light', 'Light: um, uh, repeated words'], ['medium', 'Smart: also takes out rambling'], ['high', S.llm.ready ? 'Best: the AI writer rewrites it' : 'Best: needs the AI writer']]),
         sw('contextAware', 'Fit text to what’s around the cursor', 'Continues a sentence in lower case and adds missing spaces. The text is only looked at, never stored.'), sw('tagFiles', 'Recognise file names in code editors', 'Say “at app dot rs” in VS Code or Cursor to write @app.rs'),
-        pick('after', 'When you finish speaking', 'Kept on the clipboard, you can paste the words again with Ctrl+V.', [['type', 'Type it where the cursor is'], ['both', 'Type it, and keep it on the clipboard'], ['copy', 'Only copy it, I’ll paste it myself']]), sw('pressEnter', 'Say “press enter” to send', 'Ends your dictation with the Enter key'), sw('trailingSpace', 'Add a space after each dictation'),
+        pick('after', 'When you finish speaking', 'Kept on the clipboard, you can paste the words again with ' + CMD + '+V.', [['type', 'Type it where the cursor is'], ['both', 'Type it, and keep it on the clipboard'], ['copy', 'Only copy it, I’ll paste it myself']]), sw('pressEnter', 'Say “press enter” to send', 'Ends your dictation with the Enter key'), sw('trailingSpace', 'Add a space after each dictation'),
         h('h2', {}, 'Email signature'), sw('signEmails', 'Sign new emails', 'Added when you dictate a message of 12 words or more into an empty email'), h('textarea', { value: s.emailSignature, placeholder: 'Best regards,\nYour name', 'aria-label': 'Email signature', style: 'margin-top:12px', onchange: quiet(e => save({ emailSignature: e.target.value })) }),
         h('h2', {}, 'Learning'), sw('autoLearn', 'Learn names I correct', 'When you fix a name in your history, it’s added to the dictionary'), sw('learnEverywhere', 'Also learn from other apps', 'Watches the text you just dictated for 30 seconds, in the app you dictated into'),
         h('h2', {}, 'While you speak'), sw('livePreview', 'Show words as they’re heard'), sw('muteAudio', 'Mute other sound'), sw('sounds', 'Start and stop sounds'));
@@ -362,27 +363,28 @@ async function settings(root, sec = 'general') {
       }
       const res = h('span.soft.small.grow'), t = btn('Try it', quiet(async () => { t.disabled = true; res.textContent = 'Starting…'; try { res.textContent = await call('llm_try'); } catch (e) { res.textContent = ''; throw e; } finally { t.disabled = false; } }));
       if (S.llm.ready) root.append(h('div.row', { style: 'margin:14px 0' }, res, t));
-      root.append(pick('llmDevice', 'Run on', 'Automatic uses the graphics card if it has room, else the processor', [['auto', 'Automatic'], ['gpu', 'Graphics card'], ['cpu', 'Processor']]));
+      root.append(pick('llmDevice', 'Run on', `Automatic uses the graphics ${MAC ? 'chip' : 'card'} if it has room, else the processor`, [['auto', 'Automatic'], ['gpu', MAC ? 'Graphics chip' : 'Graphics card'], ['cpu', 'Processor']]));
       const pol = h('div.chips', { style: 'margin:12px 0' }, ...Object.keys(s.polish).map(k => { const c = h('button.chip', { 'aria-pressed': s.polish[k], onclick: quiet(async () => { await save({ polish: { ...S.settings.polish, [k]: !S.settings.polish[k] } }); c.setAttribute('aria-pressed', S.settings.polish[k]); }) }, k); return c; }));
       root.append(...rewrites(), h('h2', {}, 'Polish'), h('div.set', {}, h('div.wide', {}, 'When polishing', pol, h('textarea', { value: s.polishCustom, placeholder: 'Anything else? e.g. “Use British spelling.”', 'aria-label': 'Extra polish instructions', onchange: quiet(e => save({ polishCustom: e.target.value })) }))), sw('autoPolish', 'Polish every dictation automatically', 'Changes your wording, and each dictation takes a little longer'));
     },
     clipboard() {
       root.append(h('h2', {}, 'Clipboard history'), sw('clipOn', 'Keep what I copy', 'Passwords that a password manager marks as private are never kept'), sw('clipImages', 'Keep pictures too'),
         pick('clipLimit', 'Keep at most', 'Pinned and grouped clips always stay', [[200, '200 clips'], [500, '500 clips'], [2000, '2,000 clips'], [10000, '10,000 clips'], [0, 'No limit']], true), pick('clipDays', 'Delete after', null, [[1, '1 day'], [7, '7 days'], [30, '30 days'], [60, '60 days'], [365, '1 year'], [0, 'Never']], true),
-        h('h2', {}, 'Never keep from'), h('p.soft.small', {}, 'Anything copied while one of these apps is in front is ignored.'), tags('clipIgnore', 'e.g. keepass.exe', exeName));
+        h('h2', {}, 'Never keep from'), h('p.soft.small', {}, 'Anything copied while one of these apps is in front is ignored.'), tags('clipIgnore', MAC ? 'e.g. keepassxc' : 'e.g. keepass.exe', exeName));
       const all = btn('Delete all clips', () => sure(all, 'Delete pinned ones too, for good?', quiet(async () => { const n = await call('clip_clear', { all: true }); toast(`Deleted ${n} clip${n === 1 ? '' : 's'}`); }))); root.append(h('div.set', { style: 'margin-top:20px' }, h('div', {}, 'Empty the history', h('small', {}, 'Includes pinned and grouped clips')), all));
     },
     meetings() {
       const dl = downloader(), tell = sw('tellSpeakers', 'Tell speakers apart', `Labels each voice, which you can then name. ${S.speakerModel ? '' : 'Needs a 29 MB download.'}`), box = tell.querySelector('input'), on = box.onchange;
       box.onchange = quiet(async e => { if (box.checked && !S.speakerModel) { try { await dl.get('speaker_download', {}, 'the voice model', 'speakers'); } catch (x) { box.checked = false; throw x; } } await on(e); });
       root.append(h('h2', {}, 'Notes'), sw('callPrompt', 'Offer to take notes', 'Asks when a calendar event starts, or when a calling app uses your microphone'), tell, dl.el, sw('autoSummary', 'Summarise when a meeting ends', S.llm.ready ? 'Also gives it a title' : 'Needs the AI writer'), sw('slides', 'Save pictures of shared slides', 'Photographs the window in front whenever it changes, during a meeting. Off unless you want it.'));
+      if (MAC) root.querySelector('.set:last-child .sw').addEventListener('change', e => { if (e.target.checked && !S.permissions.screen) call('permit', { what: 'screen' }); });
       const src = h('input', { type: 'text', placeholder: 'Calendar address (ends in .ics) or a file path', 'aria-label': 'Calendar address' }), list = h('div');
       const draw = () => list.replaceChildren(...S.settings.calendars.map(c => { const b = btn('Remove', quiet(async () => { await save({ calendars: S.settings.calendars.filter(x => x !== c) }); draw(); })); let n = c; try { n = c.includes('://') ? new URL(c).host : c.split(/[\\/]/).pop(); } catch {} return h('div.set', {}, h('div', {}, n), b); })); draw();
       root.append(h('h2', {}, 'Calendars'), h('p.soft.small', {}, 'In Google Calendar: Settings, your calendar, “Secret address in iCal format”. In Outlook: Settings, Calendar, Shared calendars, Publish, ICS link. Kontho only reads it.'), list, h('form', { style: 'margin-top:12px', onsubmit: quiet(async e => { e.preventDefault(); const v = src.value.trim(); if (!v) return; const b = e.target.querySelector('button'); b.disabled = true; try { await call('check_calendar', { source: v }); await save({ calendars: [...new Set([...S.settings.calendars, v])] }); src.value = ''; draw(); toast('Calendar added'); } finally { b.disabled = false; } }) }, h('div.row', {}, src, h('button.btn.pri', {}, 'Add'))));
     },
     about() {
       const link = (what, t) => h('button.link', { onclick: quiet(() => call('open_link', { what })) }, t);
-      root.append(h('div.about', {}, h('img', { src: 'icon.svg', alt: '', width: 84, height: 84 }), h('div', {}, h('h2', {}, ...NAME()), h('p.soft', {}, `Version ${S.version}. Speak, and it’s typed. All on your own PC.`), h('p', {}, 'Made by Tanzim · ', link('x', '@tanzim31 on X')))),
+      root.append(h('div.about', {}, h('img', { src: 'icon.svg', alt: '', width: 84, height: 84 }), h('div', {}, h('h2', {}, ...NAME()), h('p.soft', {}, `Version ${S.version}. Speak, and it’s typed. All on your own ${MAC ? 'Mac' : 'PC'}.`), h('p', {}, 'Made by Tanzim · ', link('x', '@tanzim31 on X')))),
         h('div.row', { style: 'gap:18px;flex-wrap:wrap;margin:2px 0 8px' }, link('releases', 'New versions'), link('code', 'Source code'), link('issues', 'Report a problem'), link('license', 'Licence (Apache 2.0)'), link('notices', 'Open-source credits')),
         h('h2', {}, 'Privacy policy'), h('div.policy', {}, ...POLICY.flatMap(([t, ...p]) => [h('h3', {}, t), ...p.map(x => h('p', {}, x))])));
     },
@@ -416,10 +418,20 @@ function rewrites() {
   draw(); return [h('h2', {}, 'Your own rewrites'), h('p.soft.small', {}, 'Select text in any app and press the shortcut. The AI writer follows your instruction and puts the result in its place.'), box];
 }
 const NAME = () => ['Kontho ', h('span.bn', { lang: 'bn' }, '(কণ্ঠ)')];
+/** A Mac asks its user before an app may listen, or type into other apps. Every line knows when the answer has come. */
+const ASKS = [['microphone', 'Microphone', 'To hear you while you dictate', p => p.microphone === 'yes'], ['accessibility', 'Accessibility', 'To notice your shortcut, and to type where your cursor is', p => p.accessibility], ['keys', 'Input Monitoring', 'Your Mac wants this too before the shortcut works', p => !p.refused, true],
+  ['globe', 'The Fn key', 'It has another job on this Mac. In Keyboard settings, set “Press 🌐 key to” to “Do Nothing”', p => p.globe || !Object.values(S.settings.shortcuts).some(k => k.startsWith('Fn')), true]];
+const allowed = p => !MAC || p.microphone === 'yes' && p.accessibility && !p.refused;
+function asks(changed) {
+  const el = h('div'), draw = p => { el.replaceChildren(...ASKS.filter(a => !a[4] || !a[3](p)).map(([k, t, d, ok]) => h('div.set', {}, h('div', {}, t, ok(p) && h('span.badge', {}, 'Allowed'), h('small', {}, d)), ok(p) ? '' : btn(k === 'globe' ? 'Open' : 'Allow', quiet(() => call('permit', { what: k })), k === 'globe' ? '' : '.pri')))); changed?.(p); };
+  let was = ''; draw(S.permissions);
+  const iv = setInterval(async () => { if (was && !el.isConnected) return clearInterval(iv); const p = await invoke('permissions'), now = JSON.stringify(p); S.permissions = p; if (now !== was) draw(p); was = now; }, 900);
+  return el;
+}
 /** The first minutes: which languages to have, how it should look, then a try. */
 function welcome() {
   const hw = h('div.w'), w = wave(hw, { bars: 31, width: 150, height: 40, gap: 2.6 }), body = h('div'), foot = h('div.foot'), el = h('div', { id: 'welcome' }, h('div', {}, h('header', {}, h('img', { src: 'icon.svg', alt: '' }), h('b', {}, ...NAME()), hw), body, foot));
-  const chosen = [...S.settings.languages], dots = n => h('div.dots', { role: 'img', 'aria-label': `Step ${n} of 3` }, ...[1, 2, 3].map(i => h('i' + (i === n ? '.on' : '')))), tint = () => { const c = colors(S.settings); w.paint(c.length > 1 ? ramp(c) : null); };
+  const chosen = [...S.settings.languages], dots = n => h('div.dots', { role: 'img', 'aria-label': `Step ${n} of ${MAC ? 4 : 3}` }, ...(MAC ? [1, 2, 3, 4] : [1, 2, 3]).map(i => h('i' + (i === n ? '.on' : '')))), tint = () => { const c = colors(S.settings); w.paint(c.length > 1 ? ramp(c) : null); };
   let un = () => {}; const beat = setInterval(() => w.level(.5 + Math.random() * .4), 160), show = (kids, feet) => { un(); un = () => {}; body.replaceChildren(...kids); foot.replaceChildren(...feet); body.classList.remove('step'); void body.offsetWidth; body.classList.add('step'); el.scrollTop = 0; };
   const languages = () => {
     const dl = downloader(() => w.level(.4 + .5 * Math.random())), sum = h('span.soft.small'), next = btn('Continue', quiet(async () => { next.disabled = true; body.inert = true; sum.hidden = true; try { await dl.run(chosen); await save({ languages: [...chosen] }); looksGood(); } finally { body.inert = false; sum.hidden = false; upd(); } }), '.pri');
@@ -429,17 +441,21 @@ function welcome() {
   const looksGood = () => {
     const look = looks(), dye = look.dye; look.dye = () => { dye(); tint(); }; tint();
     show([h('h1', {}, 'Make it yours'), h('p.lede', {}, 'This is the bar you see while you speak. Pick a look and watch it at the edge of your screen.'), look, ...barColors(look), h('div.set', {}, h('div', {}, 'Theme of the app'), themes(look)),
-      h('label.set', {}, h('div', {}, 'Open when Windows starts'), h('input.sw', { type: 'checkbox', role: 'switch', checked: S.settings.openAtLogin, onchange: quiet(async e => { try { await save({ openAtLogin: e.target.checked }); } catch { e.target.checked = !e.target.checked; } }) }))],
-    [dots(2), h('span.soft.small.grow', {}, 'You can change all of this later in Settings.'), btn('Back', languages), btn('Continue', quiet(tryIt), '.pri')]);
+      h('label.set', {}, h('div', {}, MAC ? 'Open at login' : 'Open when Windows starts'), h('input.sw', { type: 'checkbox', role: 'switch', checked: S.settings.openAtLogin, onchange: quiet(async e => { try { await save({ openAtLogin: e.target.checked }); } catch { e.target.checked = !e.target.checked; } }) }))],
+    [dots(2), h('span.soft.small.grow', {}, 'You can change all of this later in Settings.'), btn('Back', languages), btn('Continue', quiet(MAC ? async () => permission() : tryIt), '.pri')]);
+  };
+  const permission = () => {
+    const next = btn('Continue', quiet(tryIt), '.pri');
+    show([h('h1', {}, 'Your Mac asks first'), h('p.lede', {}, 'Kontho needs your permission for this. Press Allow, turn Kontho on in the window that opens, and come back.'), asks(p => { next.disabled = !allowed(p); })], [dots(3), h('span.grow'), btn('Back', looksGood), next]);
   };
   const tryIt = async () => {
     clearInterval(beat); await save({ onboarded: true }); const t = h('textarea', { placeholder: 'Your words will land here', 'aria-label': 'Try it' });
     show([h('h1', {}, 'Now say something'), h('p.lede', {}, 'Click in the box, hold ', ...keys(S.settings.shortcuts.dictate), ', speak, and let go. It works the same in every other app.'), t,
       h('div.tips', {}, ...[[S.settings.shortcuts.handsFree, 'Keep talking without holding a key'], [S.settings.shortcuts.clipboard, 'Everything you copied'], [S.settings.shortcuts.command, 'Hold it, then say what to do with selected text']].filter(x => x[0]).map(([k, d]) => h('div', {}, h('p', {}, ...keys(k)), h('small', {}, d))))],
-    [dots(3), h('span.grow'), btn('Back', looksGood), btn('Start using Kontho', () => { un(); clearInterval(beat); w.set('rest'); el.remove(); go('home'); }, '.pri')]);
+    [dots(MAC ? 4 : 3), h('span.grow'), btn('Back', MAC ? permission : looksGood), btn('Start using Kontho', () => { un(); clearInterval(beat); w.set('rest'); el.remove(); go('home'); }, '.pri')]);
     un = await listen('level', e => w.level(e.payload)); t.focus();
   };
-  w.set('listen'); languages(); return el;
+  w.set('listen'); if (S.settings.onboarded && !S.missing.length && !allowed(S.permissions)) permission(); else languages(); return el;
 }
 if (location.hash === '#notepad') {
   await load(); document.body.className = 'pad';
@@ -454,5 +470,5 @@ if (location.hash === '#notepad') {
   listen('segment', e => main.current?.segment?.(e.payload));
   listen('summary', e => main.current?.summary?.(e.payload));
   await go('home'); rec();
-  if (!S.settings.onboarded || S.missing.length) document.body.append(welcome());
+  if (!S.settings.onboarded || S.missing.length || !allowed(S.permissions)) document.body.append(welcome());
 }

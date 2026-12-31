@@ -2,25 +2,25 @@
 //! window, one thread, and a clock that stops when nothing moves.
 use crate::store::Res;
 use serde_json::Value;
-use std::cell::RefCell;
-use std::collections::VecDeque;
 use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use windows::core::{w, Interface, PCWSTR};
-use windows::Win32::Foundation::*;
-use windows::Win32::Graphics::Direct2D::{Common::*, *};
-use windows::Win32::Graphics::{DirectWrite::*, Dwm::DwmFlush, Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM, Gdi::*};
-use windows::Win32::UI::HiDpi::*;
-use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
-use windows::Win32::UI::WindowsAndMessaging::*;
-use windows_numerics::Vector2;
+
+#[cfg(not(target_os = "macos"))] #[path = "bar_win.rs"] mod os;
+#[cfg(target_os = "macos")] #[path = "bar_mac.rs"] mod os;
+use os::{Canvas, Window, Words};
 
 /// The size of the window in css pixels, and how far the pill stays from its edges (room for the light around it).
 const SIZE: (f32, f32) = (560.0, 200.0);
 const PAD: f32 = 18.0;
+/// Kontho's own typeface
+static WOFF: &[u8] = include_bytes!("../../ui/fonts/figtree-latin-wght-normal.woff2");
 
 type Rgb = [f32; 3];
+#[derive(Clone, Copy, Default, Debug)]
+pub struct Rect { pub left: i32, pub top: i32, pub right: i32, pub bottom: i32 }
+/// The usable part of a screen, how many dots of a picture make one css pixel, and how many units of the screen's coordinates do
+pub struct Screen { pub work: Rect, pub scale: f32, pub unit: f32 }
 
 // ---- colour, worked out in OKLCH so that every hue is equally bright. The settings page does the same in color.js.
 fn rgb(l: f32, c0: f32, h: f32) -> Rgb {
@@ -129,97 +129,46 @@ enum Hit { Go, Cancel, Finish, No, Yes }
 
 /// Everything the bar shows, and the pictures of it. Knows nothing about windows, so tests can look at it.
 struct Painter {
-    look: Look, scale: f32, size: (i32, i32),
+    look: Look, c: Canvas,
     state: State, command: bool, hands: bool, meeting: bool, hover: bool, over: Option<Hit>, still: bool,
     text: String, yes: String, fresh: u32, serial: i32, age: f32,
     w: Spring, h: Spring, say: Spring, lines: Spring, wide: Spring, hint: f32, knobs: f32, ask: f32, tick: f32, wave: f32,
     bars: [Spring; BARS], past: [f32; 24], acc: f32, level: f32, loud: f32,
     voice: f32, blobs: [Spring; 5], band: [f32; 3], think: f32, pulse: f32, t: f32,
     pal: [[Rgb; STEPS]; 3], goal: [[Rgb; STEPS]; 3], inks: [Rgb; 3], inks_goal: [Rgb; 3], ink: Rgb, many: bool, flow: f32,
-    grid: Vec<f32>, tide: Vec<f32>, kept: Vec<u32>, kept_as: [i32; 6], layout: Option<IDWriteTextLayout>, hints: Vec<(IDWriteTextLayout, f32, bool)>, labels: Option<[(IDWriteTextLayout, f32); 2]>,
-    dc: HDC, bmp: HBITMAP, bits: *mut u32, target: ID2D1DCRenderTarget, brush: ID2D1SolidColorBrush, brush2: ID2D1SolidColorBrush, stroke: ID2D1StrokeStyle,
+    grid: Vec<f32>, tide: Vec<f32>, kept: Vec<u32>, kept_as: [i32; 6], layout: Option<Words>, hints: Vec<(Words, bool)>, labels: Option<[Words; 2]>, was: Rect,
     #[cfg(test)] spent: [f64; 3],
-    dw: IDWriteFactory, fonts: Option<IDWriteFontCollection>, was: RECT,
-}
-impl Drop for Painter { fn drop(&mut self) { unsafe { let _ = DeleteDC(self.dc); let _ = DeleteObject(self.bmp.into()); } } }
-
-/// Kontho's own typeface, unpacked in memory. Without it (old Windows) the bar uses Segoe UI.
-unsafe fn figtree(dw: &IDWriteFactory) -> windows::core::Result<IDWriteFontCollection> {
-    static WOFF: &[u8] = include_bytes!("../../ui/fonts/figtree-latin-wght-normal.woff2");
-    let f: IDWriteFactory5 = dw.cast()?;
-    let s = f.UnpackFontFile(DWRITE_CONTAINER_TYPE_WOFF2, WOFF.as_ptr() as _, WOFF.len() as u32)?;
-    let (n, mut p, mut ctx) = (s.GetFileSize()?, std::ptr::null_mut(), std::ptr::null_mut());
-    s.ReadFileFragment(&mut p, 0, n, &mut ctx)?;
-    let data = std::slice::from_raw_parts(p as *const u8, n as usize).to_vec();
-    s.ReleaseFileFragment(ctx);
-    let l = f.CreateInMemoryFontFileLoader()?;
-    f.RegisterFontFileLoader(&l)?;
-    let file = l.CreateInMemoryFontFileReference(&f, data.as_ptr() as _, n as u32, None)?; // copies the data
-    let b = f.CreateFontSetBuilder()?;
-    b.AddFontFile(&file)?;
-    f.CreateFontCollectionFromFontSet(&b.CreateFontSet()?)?.cast()
 }
 
 impl Painter {
-    fn new(scale: f32) -> Res<Painter> { unsafe { Self::make(scale) }.map_err(|x| format!("The voice bar could not be drawn: {x}")) }
-    unsafe fn make(scale: f32) -> windows::core::Result<Painter> {
-        let d2d: ID2D1Factory = D2D1CreateFactory(D2D1_FACTORY_TYPE_SINGLE_THREADED, None)?;
-        let target = d2d.CreateDCRenderTarget(&D2D1_RENDER_TARGET_PROPERTIES { r#type: D2D1_RENDER_TARGET_TYPE_SOFTWARE, pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED }, dpiX: 96.0, dpiY: 96.0, usage: D2D1_RENDER_TARGET_USAGE_NONE, minLevel: D2D1_FEATURE_LEVEL_DEFAULT })?;
-        target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
-        let brush = target.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
-        let brush2 = target.CreateSolidColorBrush(&D2D1_COLOR_F::default(), None)?;
-        let stroke = d2d.CreateStrokeStyle(&D2D1_STROKE_STYLE_PROPERTIES { startCap: D2D1_CAP_STYLE_ROUND, endCap: D2D1_CAP_STYLE_ROUND, dashCap: D2D1_CAP_STYLE_ROUND, lineJoin: D2D1_LINE_JOIN_ROUND, miterLimit: 1.0, dashStyle: D2D1_DASH_STYLE_SOLID, dashOffset: 0.0 }, None)?;
-        let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-        let fonts = figtree(&dw).ok();
+    fn new(scale: f32) -> Res<Painter> {
         let pal = light(0.2, 262.0);
         let mut p = Painter {
-            look: Look::default(), scale: 0.0, size: (0, 0), state: State::Idle, command: false, hands: false, meeting: false, hover: false, over: None, still: false,
+            look: Look::default(), c: Canvas::new(scale)?, state: State::Idle, command: false, hands: false, meeting: false, hover: false, over: None, still: false,
             text: String::new(), yes: String::new(), fresh: 0, serial: 0, age: 1.0, w: Spring { x: 52.0, v: 0.0 }, h: Spring { x: 9.0, v: 0.0 }, say: Spring::default(), lines: Spring::default(), wide: Spring::default(), hint: 0.0, knobs: 0.0, ask: 0.0, tick: 0.0, wave: 0.0,
             bars: [Spring::default(); BARS], past: [0.0; 24], acc: 0.0, level: 0.0, loud: 0.0, voice: 0.0, blobs: [Spring::default(); 5], band: [0.0; 3], think: 0.0, pulse: 0.0, t: 0.0,
-            pal: [pal; 3], goal: [pal; 3], inks: [[0.7, 0.8, 1.0]; 3], inks_goal: [[0.7, 0.8, 1.0]; 3], ink: [0.7, 0.8, 1.0], many: false, flow: 0.0, grid: vec![], tide: vec![], kept: vec![], kept_as: [0; 6], layout: None, hints: vec![], labels: None,
+            pal: [pal; 3], goal: [pal; 3], inks: [[0.7, 0.8, 1.0]; 3], inks_goal: [[0.7, 0.8, 1.0]; 3], ink: [0.7, 0.8, 1.0], many: false, flow: 0.0, grid: vec![], tide: vec![], kept: vec![], kept_as: [0; 6], layout: None, hints: vec![], labels: None, was: Rect::default(),
             #[cfg(test)] spent: [0.0; 3],
-            dc: CreateCompatibleDC(None), bmp: HBITMAP::default(), bits: std::ptr::null_mut(), target, brush, brush2, stroke, dw, fonts, was: RECT::default(),
         };
-        p.resize(scale)?;
+        p.anew();
         Ok(p)
     }
-    unsafe fn resize(&mut self, scale: f32) -> windows::core::Result<()> {
-        if self.scale == scale { return Ok(()) }
-        let (w, h) = ((SIZE.0 * scale) as i32, (SIZE.1 * scale) as i32);
-        let info = BITMAPINFO { bmiHeader: BITMAPINFOHEADER { biSize: size_of::<BITMAPINFOHEADER>() as u32, biWidth: w, biHeight: -h, biPlanes: 1, biBitCount: 32, ..Default::default() }, ..Default::default() };
-        let mut bits = std::ptr::null_mut();
-        let bmp = CreateDIBSection(None, &info, DIB_RGB_COLORS, &mut bits, None, 0)?;
-        SelectObject(self.dc, bmp.into());
-        if !self.bmp.is_invalid() { let _ = DeleteObject(self.bmp.into()); }
-        (self.bmp, self.bits, self.size, self.scale) = (bmp, bits as *mut u32, (w, h), scale);
+    fn resize(&mut self, scale: f32) { if self.c.scale != scale { self.c.resize(scale); self.anew() } }
+    /// The canvas is new: nothing of the last picture is left.
+    fn anew(&mut self) {
+        let (w, h) = self.c.size;
         (self.kept, self.kept_as) = (vec![0; (w * h) as usize], [0; 6]);
-        self.was = RECT { left: 0, top: 0, right: w, bottom: h };
-        self.target.BindDC(self.dc, &self.was)?;
-        self.target.SetDpi(96.0 * scale, 96.0 * scale);
-        Ok(())
-    }
-    fn words(&self, t: &str, size: f32, bold: bool, max: f32) -> Option<(IDWriteTextLayout, f32, f32)> {
-        unsafe {
-            let family = if self.fonts.is_some() { w!("Figtree Light") } else { w!("Segoe UI") };
-            let f = self.dw.CreateTextFormat(family, self.fonts.as_ref(), if bold { DWRITE_FONT_WEIGHT_SEMI_BOLD } else { DWRITE_FONT_WEIGHT_MEDIUM }, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("en")).ok()?;
-            let l = self.dw.CreateTextLayout(&t.encode_utf16().collect::<Vec<_>>(), &f, max, 9000.0).ok()?;
-            let _ = l.SetLineSpacing(DWRITE_LINE_SPACING_METHOD_UNIFORM, (size * 1.48).round(), (size * 1.1).round());
-            let mut m = DWRITE_TEXT_METRICS::default();
-            l.GetMetrics(&mut m).ok()?;
-            Some((l, m.widthIncludingTrailingWhitespace, m.height))
-        }
+        self.was = Rect { left: 0, top: 0, right: w, bottom: h };
     }
 
     // ---- what to show
     fn set_look(&mut self, l: Look) {
         self.look = l;
-        let mut a = 1i32;
-        unsafe { let _ = SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION, 0, Some(&mut a as *mut i32 as _), Default::default()); }
-        self.still = a == 0;
+        self.still = os::less_motion();
         let mut v: Vec<(&str, bool)> = vec![("Hold", false)];
         v.extend(self.look.keys.iter().map(|k| (k.as_str(), true)));
         v.push(("or click", false));
-        self.hints = v.iter().filter_map(|(t, key)| self.words(t, if *key { 11.0 } else { 12.5 }, *key, 300.0).map(|(l, w, _)| (l, w, *key))).collect();
+        self.hints = v.iter().filter_map(|(t, key)| self.c.words(t, if *key { 11.0 } else { 12.5 }, *key, 300.0).map(|l| (l, *key))).collect();
         self.paint_with();
     }
     fn paint_with(&mut self) {
@@ -251,8 +200,8 @@ impl Painter {
         // new words fade in; the ones that were there stay as they are
         self.fresh = b[..same].iter().rposition(|c| *c == 32).map_or(0, |i| i as u32);
         self.age = 0.0; self.serial = (self.serial + 1000) % 1_000_000;
-        if let Some((l, w, h)) = self.words(&t, 13.5, false, 470.0) {
-            let (w, h) = (w.min(470.0) + 31.0, h.min(80.0) + 19.0);
+        if let Some(l) = self.c.words(&t, 13.5, false, 470.0) {
+            let (w, h) = (l.w.min(470.0) + 31.0, l.h.min(80.0) + 19.0);
             if self.say.x < 0.05 { self.wide = Spring { x: w, v: 0.0 }; self.lines = Spring { x: h, v: 0.0 }; }
             self.layout = Some(l);
         }
@@ -261,13 +210,13 @@ impl Painter {
     fn goal_size(&self) -> (f32, f32) {
         let g = self.look.glow;
         match self.state {
-            State::Idle if self.hover => (self.hints.iter().map(|h| h.1 + if h.2 { 12.0 } else { 0.0 } + 7.0).sum::<f32>() + 29.0, 36.0),
+            State::Idle if self.hover => (self.hints.iter().map(|h| h.0.w + if h.1 { 12.0 } else { 0.0 } + 7.0).sum::<f32>() + 29.0, 36.0),
             State::Idle => (52.0, 9.0),
             State::Listening => (if self.hands { 238.0 } else if g { 196.0 } else { 178.0 }, 42.0),
             State::Thinking => (if g { 150.0 } else { 166.0 }, 36.0),
             State::Done => (64.0, 36.0),
             State::Error => (46.0, 14.0),
-            State::Ask => (self.labels.as_ref().map_or(252.0, |l| l[0].1 + l[1].1 + 78.0).max(220.0), 40.0),
+            State::Ask => (self.labels.as_ref().map_or(252.0, |l| l[0].w + l[1].w + 78.0).max(220.0), 40.0),
         }
     }
     /// The pill in css pixels: x, y, w, h
@@ -283,7 +232,7 @@ impl Painter {
             State::Idle => Some(Hit::Go),
             State::Listening if self.hands && x < px + 44.0 => Some(Hit::Cancel),
             State::Listening if self.hands && x > px + w - 44.0 => Some(Hit::Finish),
-            State::Ask => { let l = self.labels.as_ref()?; Some(if x < px + 6.0 + l[0].1 + 30.0 { Hit::No } else { Hit::Yes }) }
+            State::Ask => { let l = self.labels.as_ref()?; Some(if x < px + 6.0 + l[0].w + 30.0 { Hit::No } else { Hit::Yes }) }
             _ => None,
         }
     }
@@ -303,9 +252,7 @@ impl Painter {
         let on = !self.text.is_empty() as u8 as f32;
         self.say.go(on, 420.0, if on > 0.0 { 34.0 } else { 44.0 }, dt); busy |= !self.say.still(on, 0.004);
         if let (Some(l), true) = (&self.layout, on > 0.0) {
-            let mut m = DWRITE_TEXT_METRICS::default();
-            unsafe { let _ = l.GetMetrics(&mut m); }
-            let (w, h) = (m.width.min(470.0) + 31.0, m.height.min(80.0) + 19.0);
+            let (w, h) = (l.ink.min(470.0) + 31.0, l.h.min(80.0) + 19.0);
             self.wide.go(w, 340.0, 34.0, dt); self.lines.go(h, 340.0, 34.0, dt);
             busy |= !self.wide.still(w, 0.2) || !self.lines.still(h, 0.2) || self.age < 1.0;
         }
@@ -360,12 +307,12 @@ impl Painter {
 
     // ---- pixels
     /// Draws the bar and returns the part of the picture that changed.
-    fn draw(&mut self) -> RECT {
-        let (sc, (bw, bh)) = (self.scale, self.size);
+    fn draw(&mut self) -> Rect {
+        let (sc, (bw, bh)) = (self.c.scale, self.c.size);
         let [px, py, pw, ph] = self.pill();
         let halo = (self.voice * self.look.glow as u8 as f32).max(self.think * 0.4).max(self.pulse * 0.5) * self.look.glow as u8 as f32;
         let m = if halo > 0.01 { 32.0 } else { 14.0 };
-        let mut now = RECT { left: ((px - m) * sc) as i32, top: ((py - m) * sc) as i32, right: ((px + pw + m) * sc) as i32 + 1, bottom: bh };
+        let mut now = Rect { left: ((px - m) * sc) as i32, top: ((py - m) * sc) as i32, right: ((px + pw + m) * sc) as i32 + 1, bottom: bh };
         if self.meeting { now.right = now.right.max(((px + pw + 24.0) * sc) as i32); }
         let sa = self.say.x.clamp(0.0, 1.0);
         let bub = (sa > 0.004 && self.layout.is_some()).then(|| {
@@ -373,32 +320,32 @@ impl Painter {
             let x = match self.look.place.as_str() { "left" => PAD, "right" => SIZE.0 - PAD - w, _ => (SIZE.0 - w) / 2.0 };
             [x, py - 11.0 - h + (1.0 - self.say.x) * 9.0, w, h]
         });
-        if let Some([x, y, w, _]) = bub { now = RECT { left: now.left.min(((x - 18.0) * sc) as i32), top: now.top.min(((y - 16.0) * sc) as i32), right: now.right.max(((x + w + 18.0) * sc) as i32 + 1), bottom: bh }; }
-        now = RECT { left: now.left.max(0), top: now.top.max(0), right: now.right.min(bw), bottom: bh };
-        let r = RECT { left: now.left.min(self.was.left), top: now.top.min(self.was.top), right: now.right.max(self.was.right), bottom: bh };
+        if let Some([x, y, w, _]) = bub { now = Rect { left: now.left.min(((x - 18.0) * sc) as i32), top: now.top.min(((y - 16.0) * sc) as i32), right: now.right.max(((x + w + 18.0) * sc) as i32 + 1), bottom: bh }; }
+        now = Rect { left: now.left.max(0), top: now.top.max(0), right: now.right.min(bw), bottom: bh };
+        let r = Rect { left: now.left.min(self.was.left), top: now.top.min(self.was.top), right: now.right.max(self.was.right), bottom: bh };
         self.was = now;
-        let px_ = unsafe { std::slice::from_raw_parts_mut(self.bits, (bw * bh) as usize) };
+        let px_ = unsafe { self.c.pixels() };
         // The bubble changes only when words arrive: draw it once, keep it, and put it back for every picture in between.
         let key = bub.map_or([0; 6], |b| [(b[0] * sc * 4.0) as i32, (b[1] * sc * 4.0) as i32, (b[2] * sc * 4.0) as i32, (b[3] * sc * 4.0) as i32, (sa * 400.0) as i32, (self.age * 200.0) as i32 + self.serial]);
         let span = |y: i32| (y * bw + r.left) as usize..(y * bw + r.right) as usize;
         if key != self.kept_as {
             for y in r.top..r.bottom { px_[span(y)].fill(0); }
-            if let Some(b) = bub { bubble(px_, bw, now, b.map(|v| v * sc), 16.0 * sc, sc, sa); unsafe { self.speech(b, sa); let _ = GdiFlush(); } }
+            if let Some(b) = bub { bubble(px_, bw, now, b.map(|v| v * sc), 16.0 * sc, sc, sa); self.speech(b, sa); }
             for y in r.top..r.bottom { self.kept[span(y)].copy_from_slice(&px_[span(y)]); }
             self.kept_as = key;
         } else { for y in r.top..r.bottom { px_[span(y)].copy_from_slice(&self.kept[span(y)]); } }
         #[cfg(test)] let t0 = Instant::now();
         self.glass(px_, bw, now, [px, py, pw, ph].map(|v| v * sc), halo);
         #[cfg(test)] let t1 = Instant::now();
-        unsafe { self.ink_layer([px, py, pw, ph]) }
+        self.ink_layer([px, py, pw, ph]);
         #[cfg(test)] { self.spent[0] += (t1 - t0).as_secs_f64(); self.spent[1] += t1.elapsed().as_secs_f64(); }
         r
     }
     /// The pill itself, with the light in it and around it.
-    fn glass(&mut self, out: &mut [u32], stride: i32, r: RECT, [x, y, w, h]: [f32; 4], halo: f32) {
+    fn glass(&mut self, out: &mut [u32], stride: i32, r: Rect, [x, y, w, h]: [f32; 4], halo: f32) {
         #[cfg(test)] let t00 = Instant::now();
         let (cx, cy, hw, hh) = (x + w / 2.0, y + h / 2.0, w / 2.0, h / 2.0);
-        let sc = self.scale;
+        let sc = self.c.scale;
         let lit = self.look.glow && (self.voice > 0.004 || self.think > 0.004 || self.pulse > 0.004 || self.state == State::Error);
         // The light has no sharp edges, so it is worked out for one point in nine and spread in between.
         let cell = (3.0 * sc / 1.5).round().max(2.0);
@@ -502,71 +449,47 @@ impl Painter {
             } }
         }
     }
-    unsafe fn speech(&self, [x, y, w, h]: [f32; 4], a: f32) {
-        let (t, Some(l)) = (&self.target, &self.layout) else { return };
-        let ink = |b: &ID2D1SolidColorBrush, a: f32| b.SetColor(&D2D1_COLOR_F { r: 0.96, g: 0.965, b: 0.98, a });
-        let mut m = DWRITE_TEXT_METRICS::default();
-        let _ = l.GetMetrics(&mut m);
-        ink(&self.brush, a); ink(&self.brush2, a * (0.15 + 0.85 * self.age));
-        let _ = l.SetDrawingEffect(None, DWRITE_TEXT_RANGE { startPosition: 0, length: u32::MAX });
-        if self.age < 1.0 { let _ = l.SetDrawingEffect(&self.brush2, DWRITE_TEXT_RANGE { startPosition: self.fresh, length: u32::MAX - self.fresh }); }
-        t.BeginDraw();
-        t.PushAxisAlignedClip(&D2D_RECT_F { left: x, top: y + 7.0, right: x + w, bottom: y + h - 6.0 }, D2D1_ANTIALIAS_MODE_ALIASED);
-        t.DrawTextLayout(Vector2 { X: x + 15.5, Y: y + h - 9.5 - m.height }, l, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE); // the newest line is always in view
-        t.PopAxisAlignedClip();
-        let _ = t.EndDraw(None, None);
+    fn speech(&self, [x, y, w, h]: [f32; 4], a: f32) {
+        let Some(l) = &self.layout else { return };
+        self.c.begin([x, y + 7.0, x + w, y + h - 6.0]);
+        self.c.text(l, x + 15.5, y + h - 9.5 - l.h, [0.96, 0.965, 0.98], a, Some((self.fresh, a * (0.15 + 0.85 * self.age)))); // the newest line is always in view
+        self.c.end();
     }
     /// Waves and signs in the pill.
-    unsafe fn ink_layer(&self, [x, y, w, h]: [f32; 4]) {
-        let (t, cx, cy) = (&self.target, x + w / 2.0, y + h / 2.0);
-        let pt = |x: f32, y: f32| Vector2 { X: x, Y: y };
+    fn ink_layer(&self, [x, y, w, h]: [f32; 4]) {
+        let (t, cx, cy) = (&self.c, x + w / 2.0, y + h / 2.0);
         let white = [0.96f32, 0.965, 0.98];
-        let set = |b: &ID2D1SolidColorBrush, c: Rgb, a: f32| b.SetColor(&D2D1_COLOR_F { r: c[0], g: c[1], b: c[2], a });
-        let round = |x: f32, y: f32, w: f32, h: f32, r: f32| D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }, radiusX: r, radiusY: r };
-        t.BeginDraw();
-        t.PushAxisAlignedClip(&D2D_RECT_F { left: x, top: y, right: x + w, bottom: y + h }, D2D1_ANTIALIAS_MODE_ALIASED);
-        // One brush for everything in the colour of the bar: plain, or a gradient `wide` pixels wide that flows along while someone speaks.
-        let ink = |c: [Rgb; 3], a: f32, wide: f32| -> ID2D1Brush {
-            let flowing = || -> windows::core::Result<ID2D1Brush> {
-                let v = [0, 1, 2].map(|i| D2D1_GRADIENT_STOP { position: i as f32 / 2.0, color: D2D1_COLOR_F { r: c[i][0], g: c[i][1], b: c[i][2], a } });
-                let l = cx - wide / 2.0 - self.flow * wide;
-                t.CreateLinearGradientBrush(&D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: pt(l, cy), endPoint: pt(l + wide, cy) }, None, &t.CreateGradientStopCollection(&v, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_MIRROR)?)?.cast()
-            };
-            if self.many { if let Ok(b) = flowing() { return b } }
-            set(&self.brush, c[1], a); self.brush.clone().into()
-        };
-        if self.state == State::Idle && self.hint < 1.0 && !self.look.glow { let b = ink(self.inks, 1.0 - self.hint, 24.0); t.FillRoundedRectangle(&round(cx - 12.0, cy - 1.0, 24.0, 2.0, 1.0), &b); }
+        t.begin([x, y, x + w, y + h]);
+        // Everything in the colour of the bar: plain, or a gradient `wide` pixels wide that flows along while someone speaks.
+        let dye = |c: [Rgb; 3], a: f32, wide: f32| t.dye(c, a, self.many.then(|| (cx - wide / 2.0 - self.flow * wide, wide)));
+        if self.state == State::Idle && self.hint < 1.0 && !self.look.glow { t.pills(&[[cx - 12.0, cy - 1.0, 24.0, 2.0]], &dye(self.inks, 1.0 - self.hint, 24.0)); }
         if !self.look.glow {
             let (bw, step) = (1.7f32, 5.1f32);
-            let brush = ink(self.inks, 1.0, BARS as f32 * step);
+            let mut waves = Vec::with_capacity(BARS);
             for (i, b) in self.bars.iter().enumerate() {
                 if b.x < 0.25 { continue }
                 let (bx, hh) = (cx + (i as f32 - (BARS - 1) as f32 / 2.0) * step, b.x.min(h - 10.0).max(0.0));
-                t.FillRoundedRectangle(&round(bx - bw / 2.0, cy - hh / 2.0, bw, hh, (bw / 2.0).min(hh / 2.0)), &brush);
+                waves.push([bx - bw / 2.0, cy - hh / 2.0, bw, hh]);
             }
+            t.pills(&waves, &dye(self.inks, 1.0, BARS as f32 * step));
         }
         if self.hint > 0.01 {
-            let total: f32 = self.hints.iter().map(|h| h.1 + if h.2 { 12.0 } else { 0.0 } + 7.0).sum::<f32>() - 7.0;
+            let total: f32 = self.hints.iter().map(|h| h.0.w + if h.1 { 12.0 } else { 0.0 } + 7.0).sum::<f32>() - 7.0;
             let mut at = cx - total / 2.0;
-            for (l, w, key) in &self.hints {
-                if *key { set(&self.brush, [1.0; 3], 0.15 * self.hint); t.FillRoundedRectangle(&round(at, cy - 10.0, w + 12.0, 20.0, 5.5), &self.brush); at += 6.0; }
-                set(&self.brush, white, self.hint);
-                t.DrawTextLayout(pt(at, cy - if *key { 8.0 } else { 9.5 }), l, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
-                at += w + if *key { 13.0 } else { 7.0 };
+            for (l, key) in &self.hints {
+                if *key { t.pill([at, cy - 10.0, l.w + 12.0, 20.0], 5.5, [1.0; 3], 0.15 * self.hint); at += 6.0; }
+                t.text(l, at, cy - if *key { 8.0 } else { 9.5 }, white, self.hint, None);
+                at += l.w + if *key { 13.0 } else { 7.0 };
             }
         }
-        let trace = |p: &[(f32, f32)], b: &ID2D1Brush, wide: f32| for q in p.windows(2) { t.DrawLine(pt(q[0].0, q[0].1), pt(q[1].0, q[1].1), b, wide, &self.stroke); };
-        let lines = |p: &[(f32, f32)], c: Rgb, a: f32, wide: f32| { set(&self.brush, c, a); trace(p, (&self.brush).into(), wide) };
         if self.knobs > 0.01 {
             let (k, r, dark) = (self.knobs, 14.5, [0.09f32, 0.1, 0.13]);
             let (a, b) = (x + 21.0, x + w - 21.0);
             let hot = |h: Hit| self.over == Some(h);
-            set(&self.brush, if self.look.glow { [0.03, 0.04, 0.08] } else { [1.0; 3] }, k * if self.look.glow { if hot(Hit::Cancel) { 0.6 } else { 0.36 } } else if hot(Hit::Cancel) { 0.22 } else { 0.11 });
-            t.FillEllipse(&D2D1_ELLIPSE { point: pt(a, cy), radiusX: r, radiusY: r }, &self.brush);
-            lines(&[(a - 4.0, cy - 4.0), (a + 4.0, cy + 4.0)], white, k, 1.7); lines(&[(a + 4.0, cy - 4.0), (a - 4.0, cy + 4.0)], white, k, 1.7);
-            set(&self.brush, if hot(Hit::Finish) { [1.0; 3] } else { mix(self.ink, [1.0; 3], if self.look.glow { 0.55 } else { 0.1 }) }, k);
-            t.FillEllipse(&D2D1_ELLIPSE { point: pt(b, cy), radiusX: r, radiusY: r }, &self.brush);
-            lines(&[(b - 4.8, cy + 0.6), (b - 1.6, cy + 3.8), (b + 5.0, cy - 3.8)], dark, k, 1.9);
+            t.dot(a, cy, r, if self.look.glow { [0.03, 0.04, 0.08] } else { [1.0; 3] }, k * if self.look.glow { if hot(Hit::Cancel) { 0.6 } else { 0.36 } } else if hot(Hit::Cancel) { 0.22 } else { 0.11 });
+            t.lines(&[(a - 4.0, cy - 4.0), (a + 4.0, cy + 4.0)], white, k, 1.7); t.lines(&[(a + 4.0, cy - 4.0), (a - 4.0, cy + 4.0)], white, k, 1.7);
+            t.dot(b, cy, r, if hot(Hit::Finish) { [1.0; 3] } else { mix(self.ink, [1.0; 3], if self.look.glow { 0.55 } else { 0.1 }) }, k);
+            t.lines(&[(b - 4.8, cy + 0.6), (b - 1.6, cy + 3.8), (b + 5.0, cy - 3.8)], dark, k, 1.9);
         }
         if self.tick > 0.01 { // the tick draws itself, in the colour of the bar
             let (a, b, e) = ((cx - 6.6, cy + 0.4), (cx - 2.0, cy + 5.0), (cx + 7.2, cy - 5.2));
@@ -574,21 +497,19 @@ impl Painter {
             let c = if self.look.glow { self.inks.map(|c| mix(c, [1.0; 3], 0.6)) } else { self.inks };
             let mut p = vec![a, (a.0 + (b.0 - a.0) * f, a.1 + (b.1 - a.1) * f)];
             if g > 0.0 { p.push((b.0 + (e.0 - b.0) * g, b.1 + (e.1 - b.1) * g)); }
-            trace(&p, &ink(c, if self.state == State::Done { 1.0 } else { self.tick }, 26.0), 2.3);
+            t.trace(&p, &dye(c, if self.state == State::Done { 1.0 } else { self.tick }, 26.0), 2.3);
         }
         if let (true, Some(l)) = (self.ask > 0.01, &self.labels) {
             let (a, inner) = (self.ask, w - 13.0);
-            let left = (l[0].1 + 30.0).min(inner * 0.6);
+            let left = (l[0].w + 30.0).min(inner * 0.6);
             for (i, (bx, bw, hit)) in [(x + 4.0, left, Hit::No), (x + 9.0 + left, inner - left, Hit::Yes)].into_iter().enumerate() {
                 let hot = self.over == Some(hit);
-                if i == 0 { set(&self.brush, [1.0; 3], a * if hot { 0.2 } else { 0.11 }) } else { set(&self.brush, if hot { [1.0; 3] } else { mix(self.ink, [1.0; 3], 0.15) }, a) }
-                t.FillRoundedRectangle(&round(bx, y + 4.0, bw, h - 8.0, (h - 8.0) / 2.0), &self.brush);
-                set(&self.brush, if i == 0 { white } else { [0.09, 0.1, 0.13] }, a);
-                t.DrawTextLayout(pt(bx + (bw - l[i].1) / 2.0, cy - 9.5), &l[i].0, &self.brush, D2D1_DRAW_TEXT_OPTIONS_NONE);
+                let (c, o) = if i == 0 { ([1.0; 3], a * if hot { 0.2 } else { 0.11 }) } else { (if hot { [1.0; 3] } else { mix(self.ink, [1.0; 3], 0.15) }, a) };
+                t.pill([bx, y + 4.0, bw, h - 8.0], (h - 8.0) / 2.0, c, o);
+                t.text(&l[i], bx + (bw - l[i].w) / 2.0, cy - 9.5, if i == 0 { white } else { [0.09, 0.1, 0.13] }, a, None);
             }
         }
-        t.PopAxisAlignedClip();
-        let _ = t.EndDraw(None, None);
+        t.end();
     }
 }
 /// Distance to the edge of a pill with half sizes hw, hh; negative inside.
@@ -605,7 +526,7 @@ impl Painter {
     *p = (al as u32) << 24 | q(c[0], 16) << 16 | q(c[1], 8) << 8 | q(c[2], 0);
 }
 /// The bubble with words above the pill.
-fn bubble(out: &mut [u32], stride: i32, r: RECT, [x, y, w, h]: [f32; 4], rad: f32, sc: f32, a: f32) {
+fn bubble(out: &mut [u32], stride: i32, r: Rect, [x, y, w, h]: [f32; 4], rad: f32, sc: f32, a: f32) {
     let (cx, cy, rad) = (x + w / 2.0, y + h / 2.0, rad.min(h / 2.0));
     let (hx, hy) = (w / 2.0 - rad, h / 2.0 - rad);
     for yy in r.top..r.bottom.min((y + h + 14.0 * sc) as i32) {
@@ -624,48 +545,27 @@ fn bubble(out: &mut [u32], stride: i32, r: RECT, [x, y, w, h]: [f32; 4], rad: f3
 // ---- the window
 enum Cmd { Say(Value), Look(Look), At((i32, i32)), Demo }
 #[derive(Clone)]
-pub struct Bar { tx: mpsc::Sender<Cmd>, hwnd: isize }
-enum Ev { Down(f32, f32), Up(f32, f32), Pull(f32, f32), Menu, Moved }
-thread_local! { static EVENTS: RefCell<VecDeque<Ev>> = const { RefCell::new(VecDeque::new()) }; }
-
-unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
-    let ev = |e| EVENTS.with(|q| q.borrow_mut().push_back(e));
-    let at = || ((lp.0 & 0xffff) as i16 as f32, (lp.0 >> 16 & 0xffff) as i16 as f32);
-    match m {
-        WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize), // clicking the bar must not take the cursor out of the document
-        WM_LBUTTONDOWN => { SetCapture(h); ev(Ev::Down(at().0, at().1)) }
-        WM_LBUTTONUP => { let _ = ReleaseCapture(); ev(Ev::Up(at().0, at().1)) }
-        WM_MOUSEMOVE => if wp.0 & 1 != 0 { ev(Ev::Pull(at().0, at().1)) },
-        WM_RBUTTONUP => ev(Ev::Menu),
-        WM_DISPLAYCHANGE | WM_DPICHANGED | WM_SETTINGCHANGE => ev(Ev::Moved),
-        WM_SETCURSOR => { let _ = SetCursor(LoadCursorW(None, IDC_HAND).ok()); return LRESULT(1) }
-        WM_CLOSE => return LRESULT(0),
-        _ => return DefWindowProcW(h, m, wp, lp),
-    }
-    LRESULT(0)
-}
+pub struct Bar { tx: mpsc::Sender<Cmd>, bell: os::Bell }
+/// The mouse, with the place in the window: pressed, let go, pulled along while pressed, the other button; or the screens have changed
+pub enum Ev { Down(f32, f32), Up(f32, f32), Pull(f32, f32), Menu, #[cfg(target_os = "macos")] Chosen(usize), Moved }
 
 impl Bar {
     /// Starts the bar on a thread of its own. `act` is called for clicks, with "handsFree", "stop", "cancel", "offerYes", "offerNo",
     /// "place:left" (or right, bottom) after a drag, and "snooze", "pasteLast" or "open" from its menu.
     pub fn start(look: Look, act: impl Fn(&str) + Send + 'static) -> Res<Bar> {
         let ((tx, rx), (up, ready)) = (mpsc::channel(), mpsc::channel());
-        std::thread::Builder::new().name("bar".into()).spawn(move || unsafe {
-            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
-            let class = w!("KonthoBar");
-            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(proc), lpszClassName: class, ..Default::default() });
-            let h = CreateWindowExW(WS_EX_LAYERED | WS_EX_TOPMOST | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TRANSPARENT, class, w!("Kontho bar"), WS_POPUP, 0, 0, 1, 1, None, None, None, None);
-            match (h, Painter::new(1.0)) {
-                (Ok(h), Ok(p)) => { let _ = up.send(Ok(h.0 as isize)); Live { drawn: 0, h, p, look, at: (i32::MIN, 0), follow: Instant::now(), hide: None, shown: false, through: true, press: None, grab: None, pulled: false, demo: None, act: Box::new(act) }.run(rx) }
-                (Err(x), _) => { let _ = up.send(Err(x.to_string())); }
-                (_, Err(x)) => { let _ = up.send(Err(x)); }
+        let ready_window = os::prepare()?;
+        std::thread::Builder::new().name("bar".into()).spawn(move || {
+            match Window::open(ready_window).and_then(|h| Ok((h, Painter::new(1.0)?))) {
+                Ok((h, p)) => { let _ = up.send(Ok(h.bell())); Live { drawn: 0, h, p, look, at: (i32::MIN, 0), unit: 1.0, follow: Instant::now(), hide: None, shown: false, through: true, press: None, grab: None, pulled: false, demo: None, act: Box::new(act) }.run(rx) }
+                Err(x) => { let _ = up.send(Err(x)); }
             }
         }).map_err(crate::store::e)?;
-        let hwnd = ready.recv().map_err(crate::store::e)??;
-        if crate::win::dry().is_some() { println!("[bar window] {hwnd}"); }
-        Ok(Bar { tx, hwnd })
+        let bell = ready.recv().map_err(crate::store::e)??;
+        if crate::win::dry().is_some() { println!("[bar window] {}", bell.id()); }
+        Ok(Bar { tx, bell })
     }
-    fn send(&self, c: Cmd) { let _ = self.tx.send(c); unsafe { let _ = PostMessageW(Some(HWND(self.hwnd as _)), WM_APP, WPARAM(0), LPARAM(0)); } }
+    fn send(&self, c: Cmd) { let _ = self.tx.send(c); self.bell.ring(); }
     /// {"state": "idle" | "listening" | "partial" | "thinking" | "done" | "error" | "ask" | "meeting", …}
     pub fn say(&self, v: Value) { if crate::win::dry().is_some() { println!("[bar] {v}"); } self.send(Cmd::Say(v)) }
     pub fn look(&self, l: Look) { self.send(Cmd::Look(l)) }
@@ -675,28 +575,27 @@ impl Bar {
     pub fn demo(&self) { self.send(Cmd::Demo) }
 }
 
-struct Live { drawn: u32, h: HWND, p: Painter, look: Look, at: (i32, i32), follow: Instant, hide: Option<Instant>, shown: bool, through: bool, press: Option<Hit>, grab: Option<((i32, i32), (i32, i32))>, pulled: bool, demo: Option<Instant>, act: Box<dyn Fn(&str)> }
+struct Live { drawn: u32, h: Window, p: Painter, look: Look, at: (i32, i32), unit: f32, follow: Instant, hide: Option<Instant>, shown: bool, through: bool, press: Option<Hit>, grab: Option<((i32, i32), (i32, i32))>, pulled: bool, demo: Option<Instant>, act: Box<dyn Fn(&str)> }
 impl Live {
-    unsafe fn run(mut self, rx: mpsc::Receiver<Cmd>) {
+    fn run(mut self, rx: mpsc::Receiver<Cmd>) {
         self.p.set_look(self.look.clone());
         self.place(crate::win::cursor());
         let (mut last, mut moving, mut tops) = (Instant::now(), true, 0u32);
         loop {
-            let mut m = MSG::default();
-            while PeekMessageW(&mut m, None, 0, 0, PM_REMOVE).as_bool() { if m.message == WM_QUIT { return } DispatchMessageW(&m); }
+            let Some(events) = self.h.events() else { return };
             let mut fresh = moving;
             loop { match rx.try_recv() {
                 Ok(c) => { fresh = true; self.take(c) }
                 Err(mpsc::TryRecvError::Empty) => break,
                 Err(_) => return,
             } }
-            while let Some(e) = EVENTS.with(|q| q.borrow_mut().pop_front()) { fresh |= self.event(e) }
+            for e in events { fresh |= self.event(e) }
             if self.hide.is_some_and(|t| t <= Instant::now()) { self.hide = None; fresh = true; if self.p.state == State::Ask { (self.act)("offerNo") } self.p.set(State::Idle); self.p.tell(""); if crate::win::dry().is_some() { println!("[bar] {{\"state\":\"idle\"}}"); } }
             if self.demo.is_some_and(|t| t.elapsed().as_secs_f32() > 4.2) { self.demo = None; fresh = true; self.p.set(State::Idle); }
             let near = self.cursor(&mut fresh);
             if self.follow.elapsed() > Duration::from_millis(1500) {
                 self.follow = Instant::now();
-                if self.p.state == State::Idle && self.grab.is_none() { self.place(crate::win::cursor()); tops += 1; if tops % 8 == 0 { let _ = SetWindowPos(self.h, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE); } } // others that want to be on top may have covered it
+                if self.p.state == State::Idle && self.grab.is_none() { self.place(crate::win::cursor()); tops += 1; if tops % 8 == 0 { self.h.to_top(); } } // others that want to be on top may have covered it
             }
             if fresh {
                 let now = Instant::now();
@@ -707,23 +606,19 @@ impl Live {
                 if let Some(t) = self.demo { ear = pretend(t.elapsed().as_secs_f32()); }
                 moving = self.p.step(dt, ear);
                 self.show();
-                if moving { // in step with the screen, at 60 to 90 pictures a second on fast screens
-                    let t = Instant::now();
-                    loop { if DwmFlush().is_err() || t.elapsed() < Duration::from_micros(300) { std::thread::sleep(Duration::from_millis(12)); } if last.elapsed() > Duration::from_micros(10_500) { break } }
-                    continue;
-                }
+                if moving { self.h.next_frame(last); continue; }
             }
             let mut wait = if near { 50 } else { 160 };
             if let Some(t) = self.hide { wait = wait.min(t.saturating_duration_since(Instant::now()).as_millis() as u32 + 1); }
-            MsgWaitForMultipleObjectsEx(None, wait, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+            self.h.rest(wait);
         }
     }
     fn take(&mut self, c: Cmd) {
         if crate::win::dry().is_some() { println!("[drawn] {}", std::mem::take(&mut self.drawn)); }
         let p = &mut self.p;
         match c {
-            Cmd::Look(l) => { if l.place != p.look.place { self.at.0 = i32::MIN; } self.p.set_look(l); unsafe { self.place(crate::win::cursor()) } }
-            Cmd::At(a) => if self.grab.is_none() { unsafe { self.place(a) } },
+            Cmd::Look(l) => { if l.place != p.look.place { self.at.0 = i32::MIN; } self.p.set_look(l); self.place(crate::win::cursor()); }
+            Cmd::At(a) => if self.grab.is_none() { self.place(a) },
             Cmd::Demo => if p.state == State::Idle || self.demo.is_some() { p.command = false; p.hands = false; p.set(State::Listening); self.demo = Some(Instant::now()); },
             Cmd::Say(v) => {
                 let text = v["text"].as_str().unwrap_or("").to_string();
@@ -746,14 +641,14 @@ impl Live {
                 } else { p.tell(&text) }
                 if s == State::Ask {
                     p.yes = v["yes"].as_str().unwrap_or("Yes").into();
-                    p.labels = p.words("Not now", 13.0, true, 300.0).zip(p.words(&p.yes, 13.0, true, 300.0)).map(|(a, b)| [(a.0, a.1), (b.0, b.1)]);
+                    p.labels = p.c.words("Not now", 13.0, true, 300.0).zip(p.c.words(&p.yes, 13.0, true, 300.0)).map(|(a, b)| [a, b]);
                 }
                 p.set(s);
             }
         }
     }
     fn event(&mut self, e: Ev) -> bool {
-        let s = self.p.scale;
+        let s = self.unit;
         match e {
             Ev::Down(x, y) => { self.press = self.p.hit(x / s, y / s); self.grab = self.press.map(|_| (self.mouse(x, y), self.at)); self.pulled = false; }
             Ev::Pull(x, y) => {
@@ -762,13 +657,17 @@ impl Live {
                 if !self.pulled && ((dx * dx + dy * dy) as f32) < (7.0 * s).powi(2) { return false }
                 self.pulled = true; self.press = None;
                 self.at = (at.0 + dx, at.1 + dy);
-                unsafe { self.push(None) }
+                self.h.push(&self.p.c, self.at, None);
                 return false;
             }
-            Ev::Menu => return unsafe { self.menu() },
+            Ev::Menu => {
+                if self.p.state != State::Idle { return false }
+                if let Some(n) = self.h.menu(&["Paste last transcript", "Hide for 1 hour", "Open Kontho"]) { self.choose(n) }
+            }
+            #[cfg(target_os = "macos")] Ev::Chosen(n) => self.choose(n),
             Ev::Up(x, y) => {
                 self.grab = None;
-                if std::mem::take(&mut self.pulled) { unsafe { self.drop() } return true }
+                if std::mem::take(&mut self.pulled) { self.drop(); return true }
                 let h = self.p.hit(x / s, y / s);
                 if h.is_none() || h != self.press.take() { return false }
                 match h.unwrap() {
@@ -776,19 +675,17 @@ impl Live {
                     x => { (self.act)(if x == Hit::Yes { "offerYes" } else { "offerNo" }); self.hide = None; if self.p.state == State::Ask { self.p.set(State::Idle); self.p.tell(""); } if crate::win::dry().is_some() { println!("[bar] {{\"state\":\"idle\"}}"); } }
                 }
             }
-            Ev::Moved => { self.at.0 = i32::MIN; unsafe { self.place(crate::win::cursor()) } }
+            Ev::Moved => { self.at.0 = i32::MIN; self.place(crate::win::cursor()); }
         }
         true
     }
     /// Where the mouse is now. Tests have no mouse, only the place their message names.
     fn mouse(&self, x: f32, y: f32) -> (i32, i32) { if crate::win::dry().is_some() { (self.at.0 + x as i32, self.at.1 + y as i32) } else { crate::win::cursor() } }
     /// Let go after a drag: the bar glides to the nearest of the three edges.
-    unsafe fn drop(&mut self) {
-        let (s, mut from, [x, y, w, h]) = (self.p.scale, self.at, self.p.pill());
+    fn drop(&mut self) {
+        let (s, mut from, [x, y, w, h]) = (self.unit, self.at, self.p.pill());
         let c = (from.0 + ((x + w / 2.0) * s) as i32, from.1 + ((y + h / 2.0) * s) as i32); // the middle of the pill
-        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(MonitorFromPoint(POINT { x: c.0, y: c.1 }, MONITOR_DEFAULTTONEAREST), &mut i).as_bool() { return }
-        let r = i.rcWork;
+        let Some(Screen { work: r, .. }) = self.h.screen(c, true) else { return };
         // On a wide screen the bottom has to be about as easy to reach as the sides.
         let to = [(c.0 - r.left, "left"), (r.right - c.0, "right"), (r.bottom - c.1, "bottom")].into_iter().min_by_key(|x| x.0).unwrap().1;
         self.p.look.place = to.into();
@@ -796,71 +693,48 @@ impl Live {
         self.at.0 = i32::MIN;
         self.place(c);
         let end = self.at;
-        if self.p.scale == s { for k in 1..=16 { let t = 1.0 - (1.0 - k as f32 / 16.0).powi(3); self.at = (from.0 + ((end.0 - from.0) as f32 * t) as i32, from.1 + ((end.1 - from.1) as f32 * t) as i32); self.push(None); if DwmFlush().is_err() { std::thread::sleep(Duration::from_millis(12)) } } }
+        if self.unit == s { for k in 1..=16 {
+            let t = 1.0 - (1.0 - k as f32 / 16.0).powi(3);
+            self.at = (from.0 + ((end.0 - from.0) as f32 * t) as i32, from.1 + ((end.1 - from.1) as f32 * t) as i32);
+            self.h.push(&self.p.c, self.at, None);
+            self.h.beat();
+        } }
         self.at = end;
-        self.push(None);
+        self.h.push(&self.p.c, self.at, None);
         (self.act)(&format!("place:{to}"));
     }
-    /// The menu of a right click. The app that was in front gets the keyboard back afterwards.
-    unsafe fn menu(&mut self) -> bool {
-        if self.p.state != State::Idle { return false }
-        let Ok(m) = CreatePopupMenu() else { return false };
-        for (i, t) in [w!("Paste last transcript"), w!("Hide for 1 hour"), w!("Open Kontho")].into_iter().enumerate() { let _ = AppendMenuW(m, MF_STRING, i + 1, t); }
-        let (c, front) = (crate::win::cursor(), GetForegroundWindow());
-        if crate::win::dry().is_none() { let _ = SetForegroundWindow(self.h); } // else a click elsewhere would not close it
-        let n = TrackPopupMenu(m, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN | TPM_CENTERALIGN, c.0, c.1, None, self.h, None).0;
-        let _ = DestroyMenu(m);
-        if crate::win::dry().is_none() && !front.is_invalid() { let _ = SetForegroundWindow(front); }
-        match n { 1 => (self.act)("pasteLast"), 2 => (self.act)("snooze"), 3 => (self.act)("open"), _ => {} }
-        true
-    }
+    /// What was chosen in the menu of a right click
+    fn choose(&self, n: usize) { if let Some(what) = ["pasteLast", "snooze", "open"].get(n) { (self.act)(what) } }
     /// The window is larger than what it shows: clicks go through it, except on the pill. Returns whether the mouse is close.
-    unsafe fn cursor(&mut self, fresh: &mut bool) -> bool {
+    fn cursor(&mut self, fresh: &mut bool) -> bool {
         let c = crate::win::cursor();
-        let (x, y) = ((c.0 - self.at.0) as f32 / self.p.scale, (c.1 - self.at.1) as f32 / self.p.scale);
+        let (x, y) = ((c.0 - self.at.0) as f32 / self.unit, (c.1 - self.at.1) as f32 / self.unit);
         let hit = if self.shown { self.p.hit(x, y) } else { None };
         let on = hit.is_some();
-        if on == self.through {
-            self.through = !on;
-            let s = GetWindowLongPtrW(self.h, GWL_EXSTYLE);
-            SetWindowLongPtrW(self.h, GWL_EXSTYLE, if on { s & !(WS_EX_TRANSPARENT.0 as isize) } else { s | WS_EX_TRANSPARENT.0 as isize });
-        }
+        let on_it = on || cfg!(target_os = "macos") && self.grab.is_some(); // a Mac must not lose the bar while it is pulled along
+        if on_it == self.through { self.through = !on_it; self.h.through(!on_it); }
         if self.p.hover != on || self.p.over != hit { self.p.hover = on; self.p.over = hit; *fresh = true; }
         x > -200.0 && x < SIZE.0 + 200.0 && y > -200.0
     }
     /// At the bottom of the screen that has this point, above the taskbar; or in the middle of one side.
-    unsafe fn place(&mut self, at: (i32, i32)) {
-        let m = MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTOPRIMARY);
-        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
-        if !GetMonitorInfoW(m, &mut i).as_bool() { return }
-        let (mut dx, mut dy) = (96, 96);
-        let _ = GetDpiForMonitor(m, MDT_EFFECTIVE_DPI, &mut dx, &mut dy);
-        let (s, r) = (dx as f32 / 96.0, i.rcWork);
+    fn place(&mut self, at: (i32, i32)) {
+        let Some(Screen { work: r, scale, unit: s }) = self.h.screen(at, false) else { return };
         let (w, h) = ((SIZE.0 * s) as i32, (SIZE.1 * s) as i32);
         let side = r.top + (r.bottom - r.top) / 2 - h + (38.0 * s) as i32; // the pill is at the bottom of its window
         let to = match self.p.look.place.as_str() { "left" => (r.left, side), "right" => (r.right - w, side), _ => (r.left + (r.right - r.left - w) / 2, r.bottom - h + (6.0 * s) as i32) };
-        if to == self.at && s == self.p.scale { return }
-        self.at = to;
-        let _ = self.p.resize(s);
+        if to == self.at && scale == self.p.c.scale { return }
+        (self.at, self.unit) = (to, s);
+        self.p.resize(scale);
         self.p.draw();
-        self.push(None);
+        self.h.push(&self.p.c, self.at, None);
     }
-    unsafe fn show(&mut self) {
+    fn show(&mut self) {
         let want = self.p.look.show || self.p.state != State::Idle || self.p.say.x > 0.02;
         self.drawn += 1;
-        if want || self.shown { let r = self.p.draw(); self.push(Some(r)); }
-        if want != self.shown { self.shown = want; let _ = ShowWindow(self.h, if want { SW_SHOWNOACTIVATE } else { SW_HIDE }); }
-    }
-    unsafe fn push(&self, dirty: Option<RECT>) {
-        let _ = GdiFlush();
-        let (size, zero, to) = (SIZE_ { cx: self.p.size.0, cy: self.p.size.1 }, POINT::default(), POINT { x: self.at.0, y: self.at.1 });
-        let blend = BLENDFUNCTION { BlendOp: AC_SRC_OVER as u8, BlendFlags: 0, SourceConstantAlpha: 255, AlphaFormat: AC_SRC_ALPHA as u8 };
-        let i = UPDATELAYEREDWINDOWINFO { cbSize: size_of::<UPDATELAYEREDWINDOWINFO>() as u32, hdcDst: HDC::default(), pptDst: &to, psize: &size, hdcSrc: self.p.dc, pptSrc: &zero, crKey: COLORREF(0), pblend: &blend, dwFlags: ULW_ALPHA, prcDirty: dirty.as_ref().map_or(std::ptr::null(), |r| r) };
-        let _ = UpdateLayeredWindowIndirect(self.h, &i);
+        if want || self.shown { let r = self.p.draw(); self.h.push(&self.p.c, self.at, Some(r)); }
+        if want != self.shown { self.shown = want; self.h.show(want); }
     }
 }
-use windows::Win32::Foundation::SIZE as SIZE_;
-#[allow(unused_imports)] use PCWSTR as _;
 
 /// A made-up voice: words with pauses between them.
 fn pretend(t: f32) -> [f32; 4] {
@@ -918,9 +792,8 @@ mod tests {
                     if f == 196 { p.set(State::Idle); }
                 } else if f == 0 { p.set(State::Listening); }
                 for k in 0..2 { let v = t + k as f32 / 60.0; p.step(1.0 / 60.0, if talk { if v < 4.9 { pretend(0.35 + v.max(0.0) % 3.2) } else { [0.0; 4] } } else { pretend(v) }); }
-                p.was = RECT { left: 0, top: 0, right: p.size.0, bottom: p.size.1 }; p.draw();
-                unsafe { let _ = GdiFlush(); }
-                let b = unsafe { std::slice::from_raw_parts(p.bits as *const u8, (p.size.0 * p.size.1 * 4) as usize) };
+                p.was = Rect { left: 0, top: 0, right: p.c.size.0, bottom: p.c.size.1 }; p.draw();
+                let b: Vec<u8> = unsafe { p.c.pixels() }.iter().flat_map(|v| v.to_le_bytes()).collect();
                 std::fs::write(out.join(format!("{name}-{f:03}.bgra")), b).unwrap();
             }
         };
@@ -929,7 +802,7 @@ mod tests {
     /// Pictures of every state.   KONTHO_OUT=dir cargo test bar_pictures --profile quick -- --ignored --nocapture
     #[test] #[ignore] fn bar_pictures() {
         let out = std::path::PathBuf::from(std::env::var("KONTHO_OUT").unwrap());
-        let save = |p: &mut Painter, name: &str| { p.was = RECT { left: 0, top: 0, right: p.size.0, bottom: p.size.1 }; p.draw(); unsafe { let _ = GdiFlush(); } let b = unsafe { std::slice::from_raw_parts(p.bits as *const u8, (p.size.0 * p.size.1 * 4) as usize) }; std::fs::write(out.join(format!("{name}_{}x{}.bgra", p.size.0, p.size.1)), b).unwrap(); };
+        let save = |p: &mut Painter, name: &str| { p.was = Rect { left: 0, top: 0, right: p.c.size.0, bottom: p.c.size.1 }; p.draw(); let b: Vec<u8> = unsafe { p.c.pixels() }.iter().flat_map(|v| v.to_le_bytes()).collect(); std::fs::write(out.join(format!("{name}_{}x{}.bgra", p.c.size.0, p.c.size.1)), b).unwrap(); };
         for (g, name) in [(false, "wave"), (true, "glow")] { for (ci, c) in ["", "#19c8a6", "#ff5f8f,#a05bff,#3fa9ff", "#00c6ff,#7a5cff"].iter().enumerate() {
             let mut p = Painter::new(2.0).unwrap(); p.set_look(look(g, c));
             let run = |p: &mut Painter, secs: f32, from: f32| { let n = (secs / 0.016) as usize; for i in 0..n { p.step(0.016, if from < 0.0 { [0.0; 4] } else { pretend(from + i as f32 * 0.016) }); } };
@@ -942,7 +815,7 @@ mod tests {
             p.set(State::Done); run(&mut p, 0.5, -1.0); save(&mut p, &format!("{name}{ci}-5done"));
             p.set(State::Idle); p.hover = true; run(&mut p, 0.9, -1.0); save(&mut p, &format!("{name}{ci}-6hover")); p.hover = false;
             p.set(State::Error); p.tell("I didn’t catch anything."); run(&mut p, 0.9, -1.0); save(&mut p, &format!("{name}{ci}-7error"));
-            p.labels = p.words("Not now", 13.0, true, 300.0).zip(p.words("Take notes", 13.0, true, 300.0)).map(|(a, b)| [(a.0, a.1), (b.0, b.1)]); p.set(State::Ask); p.tell("“Weekly sync” is starting. Take notes?"); run(&mut p, 0.9, -1.0); save(&mut p, &format!("{name}{ci}-8ask"));
+            p.labels = p.c.words("Not now", 13.0, true, 300.0).zip(p.c.words("Take notes", 13.0, true, 300.0)).map(|(a, b)| [a, b]); p.set(State::Ask); p.tell("“Weekly sync” is starting. Take notes?"); run(&mut p, 0.9, -1.0); save(&mut p, &format!("{name}{ci}-8ask"));
             p.command = true; p.set(State::Listening); p.tell("Say what to do with the selected text"); run(&mut p, 1.2, 0.5); save(&mut p, &format!("{name}{ci}-9command"));
         } }
         // what one picture costs
