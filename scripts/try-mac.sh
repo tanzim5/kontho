@@ -45,6 +45,10 @@ if [ "$part" = keys ]; then
   check "dictation is pasted" "$("$out/keys" read TextEdit)" "test of the voice"
   "$out/keys" hold 63 4; sleep 4
   check "a second one continues the text" "$("$out/keys" read TextEdit)" "voice.*hello"
+  "$out/keys" press fn 49; sleep 4; shot handsfree; "$out/keys" press fn 49; sleep 4
+  check "Fn and Space start and end hands-free" "$(tail -3 "$out/data/kontho.log" | tr '\n' ' ')" "handsFree.*[1-9][0-9]* words"
+  ("$out/keys" hold2 63 59 2 &); sleep 1.2; shot command; sleep 3
+  check "Fn and Ctrl start command mode" "$(tail -4 "$out/data/kontho.log")" "now command"
   printf 'copied elsewhere' | pbcopy; sleep 2
   "$out/keys" press ctrl,alt 9; sleep 3; shot clipboard; "$out/keys" press none 36; sleep 2
   check "the clipboard window pastes" "$("$out/keys" read TextEdit)" "copied elsewhere"

@@ -117,6 +117,7 @@ impl App {
         if !cancel && self.cfg().sounds { audio::blip("stop"); }
     }
     fn switch(&self, mode: Mode) {
+        log(&format!("dictation: now {}", mode_name(mode)));
         if let Some(a) = &mut *self.active.lock() {
             a.mode = mode;
             a.shared.lock().mode = mode;

@@ -126,6 +126,7 @@ const GLOBE: u16 = 179;
 fn vk_of(code: u16) -> u16 { KEYMAP.iter().find(|k| k.0 == code).map_or(0x300 + code, |k| k.1) }
 fn mask_of(vk: u16) -> CGEventFlags { match vk { CTRL => CGEventFlags::MaskControl, SHIFT => CGEventFlags::MaskShift, ALT => CGEventFlags::MaskAlternate, WIN => CGEventFlags::MaskCommand, FN => CGEventFlags::MaskSecondaryFn, _ => CGEventFlags(0) } }
 fn is_down(vk: u16) -> bool {
+    if vk == FN && FN_ALONE.load(Relaxed) { return true } // kept from the Mac, so it cannot know: only our own list does
     if is_mod(vk) { return CGEventSource::flags_state(CGEventSourceStateID::HIDSystemState).contains(mask_of(vk)); }
     KEYMAP.iter().filter(|k| k.1 == vk).any(|k| CGEventSource::key_state(CGEventSourceStateID::HIDSystemState, k.0))
 }
