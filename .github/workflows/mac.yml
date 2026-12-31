@@ -13,31 +13,34 @@ jobs:
     timeout-minutes: 40
     defaults: { run: { shell: bash, working-directory: src-tauri } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
             src-tauri/target
           key: tests-${{ matrix.os }}-${{ hashFiles('src-tauri/Cargo.lock') }}
-      # The tests need neither the engine nor the models, but the build wants to see their folders.
-      - run: mkdir -p llm speech && touch llm/none llm/libkontho_llm.dylib speech/none
+      - uses: actions/cache@v5
+        with: { path: src-tauri/speech, key: "speech-${{ runner.os }}-${{ hashFiles('src-tauri/src/catalog.json') }}" }
+      - run: pwsh ../scripts/get-speech.ps1
+      # The tests do without the engine, but the build wants to see it.
+      - run: mkdir -p llm && touch llm/none llm/libkontho_llm.dylib
       - run: cargo test --lib --profile quick
   app:
     runs-on: macos-15
     timeout-minutes: 60
     defaults: { run: { shell: bash } }
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/cache@v4
+      - uses: actions/checkout@v5
+      - uses: actions/cache@v5
         with:
           path: |
             ~/.cargo/registry
             src-tauri/target/release
           key: app-${{ hashFiles('src-tauri/Cargo.lock') }}
-      - uses: actions/cache@v4
-        with: { path: src-tauri/speech, key: "speech-${{ hashFiles('src-tauri/src/catalog.json') }}" }
-      - uses: actions/cache@v4
+      - uses: actions/cache@v5
+        with: { path: src-tauri/speech, key: "speech-${{ runner.os }}-${{ hashFiles('src-tauri/src/catalog.json') }}" }
+      - uses: actions/cache@v5
         id: engine
         with: { path: src-tauri/llm, key: "engine-${{ hashFiles('vendor/kontho-llm/**', 'vendor/llama.cpp/**', 'scripts/build-llm.sh') }}" }
       - if: steps.engine.outputs.cache-hit != 'true'
@@ -45,5 +48,9 @@ jobs:
       - run: pwsh scripts/get-speech.ps1
       - run: npx --yes @tauri-apps/cli@2 build
       - run: codesign -dv --verbose=2 src-tauri/target/release/bundle/macos/Kontho.app; plutil -p src-tauri/target/release/bundle/macos/Kontho.app/Contents/Info.plist; find src-tauri/target/release/bundle/macos/Kontho.app -type f | xargs ls -l; ls -l src-tauri/target/release/bundle/dmg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@v5
         with: { name: Kontho-mac, path: "src-tauri/target/release/bundle/dmg/*.dmg", if-no-files-found: error }
+      - run: sh scripts/try-mac.sh try
+      - if: always()
+        uses: actions/upload-artifact@v5
+        with: { name: try, path: try }

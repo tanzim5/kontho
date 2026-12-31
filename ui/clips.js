@@ -1,5 +1,5 @@
 // Clipboard history popup: opens at the mouse, type to search, Enter pastes. Everything can be done from the keyboard.
-import { h, icon, nice, ago, bytes } from './dom.js';
+import { h, icon, nice, ago, bytes, MAC, CMD } from './dom.js';
 import { dress } from './color.js';
 const { core: { invoke }, event: { listen } } = window.__TAURI__;
 const KINDS = [['all', 'All'], ['text', 'Text'], ['link', 'Links'], ['image', 'Pictures'], ['files', 'Files'], ['pinned', 'Pinned']];
@@ -8,7 +8,7 @@ const find = h('input', { type: 'text', placeholder: 'Search what you copied', '
 const tabs = h('div.tabs', { role: 'tablist' }), list = h('div', { id: 'list', role: 'listbox', 'aria-multiselectable': 'true' }), foot = h('footer');
 document.body.append(h('div.find', {}, icon('search'), find), tabs, list, foot);
 const theme = () => dress(S.settings);
-const hint = msg => foot.replaceChildren(...(msg ? [h('span.msg', {}, msg)] : picked.length > 1 ? [h('span', {}, h('kbd', {}, 'Enter'), `Paste ${picked.length} together`), h('span', {}, h('kbd', {}, 'Esc'), 'Undo selection')] : [h('span', {}, h('kbd', {}, 'Enter'), 'Paste'), h('span', {}, h('kbd', {}, 'Shift Enter'), 'Plain'), h('span', {}, h('kbd', {}, 'Ctrl 1–9'), 'Quick'), h('span', {}, h('kbd', {}, 'Tab'), 'Actions')]));
+const hint = msg => foot.replaceChildren(...(msg ? [h('span.msg', {}, msg)] : picked.length > 1 ? [h('span', {}, h('kbd', {}, 'Enter'), `Paste ${picked.length} together`), h('span', {}, h('kbd', {}, 'Esc'), 'Undo selection')] : [h('span', {}, h('kbd', {}, 'Enter'), 'Paste'), h('span', {}, h('kbd', {}, 'Shift Enter'), 'Plain'), h('span', {}, h('kbd', {}, `${CMD} 1–9`), 'Quick'), h('span', {}, h('kbd', {}, 'Tab'), 'Actions')]));
 const go = async (c, a) => { try { return await invoke(c, a); } catch (e) { hint(String(e)); throw e; } };
 
 async function drawTabs() {
@@ -28,9 +28,9 @@ async function load(more) {
 function row(r, n, i) {
   const t = h('div.t');
   if (r.kind === 'image') { const g = h('img', { alt: r.name || 'Copied picture' }); invoke('clip_image', { id: r.id, full: false }).then(u => g.src = u, () => {}); t.append(g); }
-  else if (r.kind === 'files') t.textContent = r.text.split('\n').map(f => f.split('\\').pop()).join('\n');
+  else if (r.kind === 'files') t.textContent = r.text.split('\n').map(f => f.split(/[\\/]/).pop()).join('\n');
   else { if (r.kind === 'colour') t.append(h('span.sw', { style: `background:${r.text.trim()}` })); t.append(r.text.trim()); }
-  const el = h('div.clip', { role: 'option', style: `--i:${Math.min(i, 12)}`, onclick: e => { if (e.ctrlKey) return pick(n); select(n); paste(''); }, oncontextmenu: e => { e.preventDefault(); select(n); menu(); }, onmousemove: () => at !== n && !document.querySelector('#menu') && select(n, false) },
+  const el = h('div.clip', { role: 'option', style: `--i:${Math.min(i, 12)}`, onclick: e => { if (MAC ? e.metaKey : e.ctrlKey) return pick(n); select(n); paste(''); }, oncontextmenu: e => { e.preventDefault(); select(n); menu(); }, onmousemove: () => at !== n && !document.querySelector('#menu') && select(n, false) },
     h('span.n', {}, n < 9 ? n + 1 : ''), h('div', {}, r.name && h('b', {}, r.name), t, h('small', {}, r.pinned && icon('pin'), [r.app && nice(r.app), ago(r.ts), r.kind === 'image' ? `${r.w} × ${r.h}` : r.length > 200 ? `${new Intl.NumberFormat().format(r.length)} characters` : '', r.grp].filter(Boolean).join(' · '))),
     h('button.more', { tabIndex: -1, 'aria-label': 'Actions', onclick: e => { e.stopPropagation(); select(n); menu(); } }, icon('dots')));
   return el;
@@ -54,13 +54,13 @@ function menu() {
   const name = () => { const i = h('input', { type: 'text', value: r.name, placeholder: 'Name', 'aria-label': 'Name' }), g = h('input', { type: 'text', value: r.grp, placeholder: 'Group, e.g. Work', 'aria-label': 'Group' }), keep = async e => { if (e.key === 'Enter') { e.stopPropagation(); await go('clip_organise', { id: r.id, name: i.value, group: g.value }); shut(); drawTabs(); load(); } }; i.onkeydown = g.onkeydown = keep; const m = h('div', { id: 'menu' }, i, g, h('button', { onclick: () => keep({ key: 'Enter', stopPropagation() {} }) }, 'Save')); place(m); i.focus(); };
   const place = m => { document.body.append(m); m.style.right = '14px'; m.style.top = Math.max(10, Math.min(innerHeight - m.offsetHeight - 10, el.top + 8)) + 'px'; };
   const m = h('div', { id: 'menu', role: 'menu' }, text && ask, text && [p('Paste as plain text', 'plain'), p('UPPER CASE', 'upper'), p('lower case', 'lower'), p('Title Case', 'title'), p('On one line', 'oneLine'), p('Trim spaces and blank lines', 'trim'), h('hr')],
-    b(r.pinned ? 'Unpin' : 'Pin to top', async () => { await go('clip_pin', { id: r.id, on: !r.pinned }); load(); }, 'Ctrl P'), b('Name or group…', name), b('Copy without pasting', async () => { await go('clip_paste', { ids: [r.id], how: '', into: false }); invoke('clips_hide'); }, 'Ctrl C'), b('Delete', del, 'Del'));
+    b(r.pinned ? 'Unpin' : 'Pin to top', async () => { await go('clip_pin', { id: r.id, on: !r.pinned }); load(); }, `${CMD} P`), b('Name or group…', name), b('Copy without pasting', async () => { await go('clip_paste', { ids: [r.id], how: '', into: false }); invoke('clips_hide'); }, `${CMD} C`), b('Delete', del, MAC ? 'Cmd ⌫' : 'Del'));
   place(m); (text ? ask : m.querySelector('button')).focus();
 }
 const del = async () => { const ids = picked.length > 1 ? [...picked] : rows[at] ? [rows[at].id] : [], n = at; for (const id of ids) await go('clip_delete', { id }); await load(); select(n); };
 find.oninput = () => load();
 addEventListener('keydown', e => {
-  const m = document.querySelector('#menu'), c = e.ctrlKey && !e.altKey;
+  const m = document.querySelector('#menu'), c = (MAC ? e.metaKey : e.ctrlKey) && !e.altKey;
   if (m) {
     const f = [...m.querySelectorAll('input,button')], i = f.indexOf(document.activeElement);
     if (e.key === 'Escape') shut(); else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') f[(i + (e.key === 'ArrowDown' ? 1 : f.length - 1)) % f.length].focus(); else return;
@@ -73,6 +73,7 @@ addEventListener('keydown', e => {
   else if (e.key === 'Enter') { did(); paste(e.shiftKey ? 'plain' : ''); }
   else if (e.key === 'Escape') { did(); if (picked.length) { picked = []; select(at); } else if (find.value) { find.value = ''; load(); } else invoke('clips_hide'); }
   else if (e.key === 'Tab') { did(); menu(); }
+  else if (MAC && c && e.key === 'Backspace' && !find.value) { did(); del(); }
   else if (e.key === 'Delete' && !(find.value && find.selectionStart < find.value.length)) { did(); del(); }
   else if (c && e.key >= '1' && e.key <= '9') { did(); picked = []; paste('', +e.key - 1); }
   else if (c && e.key === 'p') { did(); const r = rows[at]; if (r) go('clip_pin', { id: r.id, on: !r.pinned }).then(() => load()); }

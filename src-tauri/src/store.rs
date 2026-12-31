@@ -395,7 +395,7 @@ mod tests {
         // settings saved by an older version still load, with new fields at their defaults
         a.db.lock().execute("INSERT INTO settings(id,json) VALUES(1,?1)", [r#"{"onboarded":true,"llmUrl":"http://127.0.0.1:11434/v1","shortcuts":{"dictate":"Ctrl+F9"}}"#]).unwrap();
         let s = a.settings();
-        assert!(s.onboarded && s.clip_on && s.shortcuts["dictate"] == "Ctrl+F9" && s.shortcuts["clipboard"] == "Alt+Win+V");
+        assert!(s.onboarded && s.clip_on && s.shortcuts["dictate"] == "Ctrl+F9" && s.shortcuts["clipboard"] == default_shortcuts()["clipboard"]);
         drop((a, b)); for x in [da, db] { std::fs::remove_dir_all(x).unwrap(); }
     }
 }

@@ -6,7 +6,7 @@ Last changed: 31 December 2026
 
 Kontho runs on your computer. What you say, type and copy is never sent to me or to anyone else. There is no account, no server, no advertising, no analytics and no tracking.
 
-## What stays on your PC
+## What stays on your computer
 
 Kontho keeps your transcripts (with the name of the app you were in), dictionary, snippets, notes, clipboard history and meeting notes in one folder on this computer, so that you can find them again. You choose for how long, and you can delete them, in Settings.
 
@@ -30,7 +30,7 @@ Meeting notes record other people too. Please tell them.
 
 ## Removing everything
 
-Delete transcripts in Settings, or uninstall Kontho and choose to delete its data.
+Delete transcripts in Settings, or uninstall Kontho and choose to delete its data. On a Mac, delete the app and then the folder that Settings shows.
 
 ## Changes and questions
 
