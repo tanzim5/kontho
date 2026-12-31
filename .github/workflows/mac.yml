@@ -50,7 +50,18 @@ jobs:
       - run: codesign -dv --verbose=2 src-tauri/target/release/bundle/macos/Kontho.app; plutil -p src-tauri/target/release/bundle/macos/Kontho.app/Contents/Info.plist; find src-tauri/target/release/bundle/macos/Kontho.app -type f | xargs ls -l; ls -l src-tauri/target/release/bundle/dmg
       - uses: actions/upload-artifact@v5
         with: { name: Kontho-mac, path: "src-tauri/target/release/bundle/dmg/*.dmg", if-no-files-found: error }
-      - run: sh scripts/try-mac.sh try
+  # Uses the finished app the way a person would. A runner is a Mac that nobody uses.
+  try:
+    needs: app
+    strategy: { fail-fast: false, matrix: { part: [keys, sound, writer] } }
+    runs-on: macos-15
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v5
+        with: { name: Kontho-mac }
+      - run: hdiutil attach -nobrowse -mountpoint "$RUNNER_TEMP/dmg" Kontho_*.dmg && ls -la "$RUNNER_TEMP/dmg"
+      - run: sh scripts/try-mac.sh "$RUNNER_TEMP/dmg/Kontho.app" ${{ matrix.part }} try
       - if: always()
         uses: actions/upload-artifact@v5
-        with: { name: try, path: try }
+        with: { name: "try-${{ matrix.part }}", path: try }

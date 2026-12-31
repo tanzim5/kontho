@@ -26,5 +26,6 @@ case "read":
         return nil
     }
     print(find(AXUIElementCreateApplication(app.processIdentifier)) ?? "no text")
+case "front": print(NSWorkspace.shared.frontmostApplication?.localizedName ?? "nothing")
 default: print("?")
 }
