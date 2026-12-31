@@ -1,5 +1,4 @@
 import { wave } from './wave.js';
-import { light } from './light.js';
 import { dress, isColor, onDark, PILLS, THEMES } from './color.js';
 import { h, icon, nice, ago, bytes } from './dom.js';
 const { core: { invoke }, event: { listen }, window: { getCurrentWindow } } = window.__TAURI__;
@@ -260,23 +259,19 @@ async function focus(root) {
 /** A row of colours to choose from. `own`: also offer any colour at all. */
 function swatches(label, list, now, set, own) {
   const el = h('div.swatches', { role: 'group', 'aria-label': label }), mark = v => [...el.children].forEach(x => x.setAttribute('aria-pressed', x.dataset.v === v));
-  for (const [v, name, c] of list) el.append(h('button.swatch', { title: name, 'aria-label': name, style: `--c:${c}`, 'data-v': v, onclick: quiet(async () => { await set(v); mark(v); }) }));
-  if (own) { const i = h('input', { type: 'color', value: isColor(now) ? now : '#2f6bff', 'aria-label': 'Any colour' }), o = h('label.swatch.any', { title: 'Any colour' }, i); i.onchange = quiet(async () => { o.dataset.v = i.value; await set(i.value); mark(i.value); }); if (now && !list.some(x => x[0] === now)) { o.dataset.v = now; o.style.setProperty('--c', now); } i.oninput = () => o.style.setProperty('--c', i.value); el.append(o); }
+  for (const [v, name, c] of list) el.append(h('button.swatch', { title: name, 'aria-label': name, style: `--c:${c}`, 'data-v': v, onclick: quiet(async () => { await set(v); mark(v); if (own) invoke('bar_demo'); }) }));
+  if (own) { const i = h('input', { type: 'color', value: isColor(now) ? now : '#2f6bff', 'aria-label': 'Any colour' }), o = h('label.swatch.any', { title: 'Any colour' }, i); i.onchange = quiet(async () => { o.dataset.v = i.value; await set(i.value); mark(i.value); invoke('bar_demo'); }); if (now && !list.some(x => x[0] === now)) { o.dataset.v = now; o.style.setProperty('--c', now); } i.oninput = () => o.style.setProperty('--c', i.value); el.append(o); }
   mark(now); return el;
 }
-// Two looks for the voice bar, each shown alive with a pretend voice.
+// Two looks for the voice bar, each shown alive with a pretend voice. Choosing one also lets the real bar play it once.
 function looks() {
-  const el = h('div.looks', { role: 'group', 'aria-label': 'Look of the voice bar' }), made = [];
-  for (const [k, t, d] of [['wave', 'Wave', 'Bars that follow your voice'], ['glow', 'Glow', 'Liquid light that swells as you speak']]) {
-    const pill = h('span.pill'), o = h('button.look', { 'aria-pressed': S.settings.barLook === k, onclick: quiet(async () => { await save({ barLook: k }); for (const x of el.children) x.setAttribute('aria-pressed', x === o); }) }, h('span.stage', {}, pill), h('b', {}, t), h('small', {}, d));
-    if (k === 'wave') made.push(wave(pill, { bars: 23, width: 118, height: 28 }));
-    else { const c = h('canvas'); pill.parentNode.replaceChildren(c); let l = null; try { l = light(c, () => ({ x: (c.clientWidth - 176) / 2, y: (c.clientHeight - 38) / 2, w: 176, h: 38 })); } catch (e) { console.error(e); } if (!l) continue; made.push(l); }
-    el.append(o);
-  }
-  made.forEach(m => m.set('listen'));
-  const dye = () => { const c = isColor(S.settings.barColor) ? S.settings.barColor : ''; el.style.setProperty('--pc', onDark(c || (THEMES[S.settings.accent] ?? THEMES.ocean)[1])); made.forEach(m => m.color?.(c)); };
+  const el = h('div.looks', { role: 'group', 'aria-label': 'Look of the voice bar' }), pills = [], light = h('span.pill.light', {}, h('i'), h('i'), h('i')), bars = h('span.pill'), w = wave(bars, { bars: 27, width: 138, height: 30, gap: 3.4 });
+  for (const [k, t, d, pill] of [['wave', 'Wave', 'Thin bars that follow your voice', bars], ['glow', 'Glow', 'One calm colour. Soft light comes with your voice', light]])
+    el.append(h('button.look', { 'aria-pressed': S.settings.barLook === k, onclick: quiet(async e => { const o = e.currentTarget; await save({ barLook: k }); for (const x of el.children) x.setAttribute('aria-pressed', x === o); invoke('bar_demo'); }) }, h('span.stage', {}, pill), h('b', {}, t), h('small', {}, d)));
+  w.set('listen');
+  const dye = () => { const c = isColor(S.settings.barColor) ? S.settings.barColor : (THEMES[S.settings.accent] ?? THEMES.ocean)[1]; el.style.setProperty('--pc', onDark(c)); el.style.setProperty('--c', c); };
   dye(); el.dye = dye;
-  let i = 0; const talk = setInterval(() => { if (i > 5 && !el.isConnected) { clearInterval(talk); made.forEach(m => m.stop ? m.stop() : m.set('rest')); return; } if (document.hidden) return; i++; const x = i * .04, on = x % 4.2 < 2.9; made.forEach(m => m.level(on ? .004 + .085 * Math.max(0, Math.sin(x * 8.3)) * (.55 + .45 * Math.sin(x * 2.1)) : .0006)); }, 40);
+  let i = 0, v = 0; const talk = setInterval(() => { if (i > 5 && !el.isConnected) { clearInterval(talk); w.set('rest'); return; } if (document.hidden) return; i++; const x = i * .04, l = x % 4.2 < 2.9 ? Math.max(0, Math.sin(x * 8.3)) * (.6 + .4 * Math.sin(x * 2.1)) : 0; w.level(l); v += (l - v) * (l > v ? .5 : .09); light.style.setProperty('--v', v.toFixed(3)); [...light.children].forEach((e, n) => e.style.setProperty('--s', (.55 + .45 * Math.sin(x * [1.7, 2.3, 1.3][n] + n * 2)).toFixed(3))); }, 40);
   return el;
 }
 const SECTIONS = [['general', 'General'], ['shortcuts', 'Shortcuts'], ['dictation', 'Dictation'], ['model', 'AI writer'], ['clipboard', 'Clipboard'], ['meetings', 'Meetings'], ['data', 'Privacy and data'], ['about', 'About']];
@@ -298,7 +293,7 @@ async function settings(root, sec = 'general') {
       const look = looks();
       const chosen = [...s.languages], dl = downloader(), size = h('span.soft.small.grow'), ap = btn('Save languages', quiet(async () => { ap.disabled = true; try { await dl.run(chosen); await save({ languages: chosen }); toast('Languages saved'); if (main.current === root) go('settings', 'general'); } finally { ap.disabled = !chosen.length; upd(); } }), '.pri');
       const upd = () => { ap.disabled = !chosen.length; ap.textContent = toGet(chosen) ? `Download ${bytes(toGet(chosen))} and save` : 'Save languages'; size.textContent = !chosen.length ? 'Choose at least one.' : chosen.length > 1 ? 'Kontho detects which of these you’re speaking. Fewer means fewer mix-ups.' : 'One language is fastest and most accurate.'; };
-      root.append(h('h2', {}, 'Languages'), languagePicker(chosen, upd), h('div.row', { style: 'margin:12px 0' }, size, ap), dl.el, h('h2', {}, 'App'), pick('mic', 'Microphone', null, [['', 'Windows default'], ...S.mics.map(m => [m, m])]), sw('showBar', 'Show the voice bar', 'The small pill you see while you speak'), pick('barPlace', 'Where it sits', null, [['bottom', 'Bottom'], ['left', 'Left side'], ['right', 'Right side']]), look, h('div.set', {}, h('div', {}, 'Colour of the voice bar'), swatches('Colour of the voice bar', PILLS.map(([v, n]) => [v, n, v || 'linear-gradient(135deg,#8ff0ff,#2f6bff)']), s.barColor, async v => { await save({ barColor: v }); look.dye(); }, true)), sw('openAtLogin', 'Open when Windows starts'), pick('theme', 'Appearance', null, [['system', 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']]), h('div.set', {}, h('div', {}, 'Theme'), swatches('Theme', Object.entries(THEMES).map(([k, [n, c]]) => [k, n, c]), s.accent, async v => { await save({ accent: v }); look.dye(); }))); upd();
+      root.append(h('h2', {}, 'Languages'), languagePicker(chosen, upd), h('div.row', { style: 'margin:12px 0' }, size, ap), dl.el, h('h2', {}, 'App'), pick('mic', 'Microphone', null, [['', 'Windows default'], ...S.mics.map(m => [m, m])]), sw('showBar', 'Show the voice bar', 'The small pill you see while you speak'), pick('barPlace', 'Where it sits', null, [['bottom', 'Bottom'], ['left', 'Left side'], ['right', 'Right side']]), look, h('div.set', {}, h('div', {}, 'Colour of the voice bar'), swatches('Colour of the voice bar', PILLS.map(([v, n]) => [v, n, v || 'var(--accent)']), s.barColor, async v => { await save({ barColor: v }); look.dye(); }, true)), sw('openAtLogin', 'Open when Windows starts'), pick('theme', 'Appearance', null, [['system', 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']]), h('div.set', {}, h('div', {}, 'Theme'), swatches('Theme', Object.entries(THEMES).map(([k, [n, c]]) => [k, n, c]), s.accent, async v => { await save({ accent: v }); look.dye(); }))); upd();
     },
     shortcuts() {
       root.append(h('p.soft.small', { style: 'margin-top:20px' }, 'Click one, then press the keys you want. Esc clears it.'), S.rival ? h('p', {}, `${S.rival} is running too and uses the same shortcuts. Quit one of the two, or both will type.`) : '');
@@ -311,7 +306,7 @@ async function settings(root, sec = 'general') {
     dictation() {
       root.append(h('h2', {}, 'Writing'), pick('cleanup', 'Clean-up', 'All but “Off” also handle “scratch that”, “new line” and spoken lists. Smart works on English.', [['none', 'Off: exactly as heard'], ['light', 'Light: um, uh, repeated words'], ['medium', 'Smart: also takes out rambling'], ['high', S.llm.ready ? 'Best: the AI writer rewrites it' : 'Best: needs the AI writer']]),
         sw('contextAware', 'Fit text to what’s around the cursor', 'Continues a sentence in lower case and adds missing spaces. The text is only looked at, never stored.'), sw('tagFiles', 'Recognise file names in code editors', 'Say “at app dot rs” in VS Code or Cursor to write @app.rs'),
-        sw('pressEnter', 'Say “press enter” to send', 'Ends your dictation with the Enter key'), sw('trailingSpace', 'Add a space after each dictation'),
+        pick('after', 'When you finish speaking', 'Kept on the clipboard, you can paste the words again with Ctrl+V.', [['type', 'Type it where the cursor is'], ['both', 'Type it, and keep it on the clipboard'], ['copy', 'Only copy it, I’ll paste it myself']]), sw('pressEnter', 'Say “press enter” to send', 'Ends your dictation with the Enter key'), sw('trailingSpace', 'Add a space after each dictation'),
         h('h2', {}, 'Email signature'), sw('signEmails', 'Sign new emails', 'Added when you dictate a message of 12 words or more into an empty email'), h('textarea', { value: s.emailSignature, placeholder: 'Best regards,\nYour name', 'aria-label': 'Email signature', style: 'margin-top:12px', onchange: quiet(e => save({ emailSignature: e.target.value })) }),
         h('h2', {}, 'Learning'), sw('autoLearn', 'Learn names I correct', 'When you fix a name in your history, it’s added to the dictionary'), sw('learnEverywhere', 'Also learn from other apps', 'Watches the text you just dictated for 30 seconds, in the app you dictated into'),
         h('h2', {}, 'While you speak'), sw('livePreview', 'Show words as they’re heard'), sw('muteAudio', 'Mute other sound'), sw('sounds', 'Start and stop sounds'));
@@ -368,9 +363,9 @@ async function go(p, arg) {
 }
 function welcome() {
   const chosen = [...S.settings.languages], hw = h('div.w'), w = wave(hw, { bars: 31, width: 220, height: 56, gap: 3.4 }), body = h('div'), el = h('div', { id: 'welcome' }, h('div', {}, hw, body)); w.set('listen');
-  let beat = setInterval(() => w.level(.04 + Math.random() * .12), 160);
+  let beat = setInterval(() => w.level(.5 + Math.random() * .4), 160);
   const step2 = async () => { clearInterval(beat); const un = await listen('level', e => w.level(e.payload)); const t = h('textarea', { placeholder: 'Your words will land here', 'aria-label': 'Try it', style: 'min-height:120px;font-size:16px' }); body.replaceChildren(h('h1', {}, 'Try it'), h('p.lede', {}, 'Click in the box, hold ', ...keys(S.settings.shortcuts.dictate), ', say something, and let go.'), t, h('div.row', { style: 'margin-top:16px;justify-content:flex-end' }, btn('Done', () => { un(); el.remove(); go('home'); }, '.pri'))); t.focus(); };
-  const dl = downloader(p => w.level(.03 + .2 * Math.random())), go1 = btn('Continue', quiet(async () => { go1.disabled = true; try { await dl.run(chosen); await save({ languages: chosen, onboarded: true }); step2(); } finally { go1.disabled = false; } }), '.pri'), upd = () => { go1.disabled = !chosen.length; go1.textContent = toGet(chosen) ? `Download ${bytes(toGet(chosen))} and continue` : 'Continue'; };
+  const dl = downloader(p => w.level(.4 + .5 * Math.random())), go1 = btn('Continue', quiet(async () => { go1.disabled = true; try { await dl.run(chosen); await save({ languages: chosen, onboarded: true }); step2(); } finally { go1.disabled = false; } }), '.pri'), upd = () => { go1.disabled = !chosen.length; go1.textContent = toGet(chosen) ? `Download ${bytes(toGet(chosen))} and continue` : 'Continue'; };
   body.append(h('h1', {}, 'Speak. Kontho types.'), h('p.lede', {}, 'Which languages do you speak? English and Bengali come with Kontho. You can add others now or later.'), languagePicker(chosen, upd), h('div.row', { style: 'margin-top:18px' }, h('div.grow', {}, dl.el), go1));
   return el;
 }
@@ -380,9 +375,9 @@ if (location.hash === '#notepad') {
 } else {
   await load(); main = h('main');
   const bw = h('img', { src: 'icon.svg', alt: '' });
-  const b = (p, t, i) => h('button', { 'data-p': p, onclick: () => go(p) }, icon(i), t);
+  const b = (p, t) => h('button', { 'data-p': p, onclick: () => go(p) }, icon(p), t);
   const rec = () => { const n = document.querySelector('nav [data-p=meetings]'); n.querySelector('.dot')?.remove(); if (S.meeting) n.append(h('span.dot')); };
-  document.body.append(titlebar(), h('nav', {}, h('div.brand', {}, bw, 'Kontho'), b('home', 'Home', 'home'), b('insights', 'Insights', 'chart'), b('dictionary', 'Dictionary', 'book'), b('snippets', 'Snippets', 'bolt'), b('style', 'Style', 'pen'), b('clipboard', 'Clipboard', 'clip'), b('scratchpad', 'Scratchpad', 'note'), b('meetings', 'Meetings', 'mic'), b('focus', 'Focus', 'moon'), h('div.sp'), b('settings', 'Settings', 'gear')), main, toastEl);
+  document.body.append(titlebar(), h('nav', {}, h('div.brand', {}, bw, 'Kontho'), b('home', 'Home'), b('insights', 'Insights'), b('dictionary', 'Dictionary'), b('snippets', 'Snippets'), b('style', 'Style'), b('clipboard', 'Clipboard'), b('scratchpad', 'Scratchpad'), b('meetings', 'Meetings'), b('focus', 'Focus'), h('div.sp'), b('settings', 'Settings')), main, toastEl);
   listen('changed', async ({ payload: w }) => { if (w === 'settings' || w === 'meetings') { await load(); rec(); } main.current?.refresh?.(w); });
   listen('segment', e => main.current?.segment?.(e.payload));
   listen('summary', e => main.current?.summary?.(e.payload));

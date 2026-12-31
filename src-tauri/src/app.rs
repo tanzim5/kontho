@@ -3,6 +3,7 @@ use crate::asr::{self, Engine, Msg, CATALOG};
 use crate::store::{e, new_id, Entry, Res, Settings, Store};
 use crate::text::{self, Opts, Rule};
 use crate::win::{self, Front, Hot, Mode};
+use crate::bar::{self, Bar, Look};
 use crate::clip::Clips;
 use crate::llm::Llm;
 use crate::{audio, cal, clip, diar, field, ide, llm, log, slides};
@@ -25,17 +26,14 @@ struct Offer { what: String, title: String }
 
 pub struct App {
     h: AppHandle, store: Store, engine: Engine, settings: Mutex<Settings>, active: Mutex<Option<Active>>, meeting: Mutex<Option<Meeting>>,
-    hot: mpsc::Sender<Hot>, bar_rect: Mutex<[f64; 4]>, bar_at: Mutex<(i32, i32, f64)>, downloading: AtomicBool,
+    hot: mpsc::Sender<Hot>, bar: Bar, downloading: AtomicBool, used: Mutex<Instant>, clips_used: Mutex<Instant>,
     llm: Llm, clips: Clips, clip_target: Mutex<isize>, events: Mutex<Vec<cal::Event>>, calendar_errors: Mutex<Vec<String>>, offer: Mutex<Option<Offer>>, focus: Mutex<Option<i64>>,
 }
 type A<'a> = State<'a, Arc<App>>;
 
 impl App {
     fn cfg(&self) -> Settings { self.settings.lock().clone() }
-    fn bar(&self, v: Value) {
-        if !matches!(v["state"].as_str(), Some("idle" | "meeting")) && !self.settings.lock().show_bar { if let Some(w) = self.h.get_webview_window("bar") { let _ = w.show(); } }
-        let _ = self.h.emit_to("bar", "bar", v);
-    }
+    fn bar(&self, v: Value) { self.bar.say(v) }
     fn changed(&self, what: &str) { let _ = self.h.emit("changed", what); }
     fn fail(&self, msg: &str) { log(&format!("told the user: {}", msg.split('“').next().unwrap_or(""))); if self.cfg().sounds { audio::blip("fail"); } self.bar(json!({"state": "error", "text": msg})); }
     fn rules(&self) -> (Vec<Rule>, Vec<Rule>) {
@@ -51,17 +49,24 @@ impl App {
         let s = self.cfg();
         if !self.engine.missing(&s.languages).is_empty() { drop(slot); log("dictation: speech models are missing"); self.show_hub(); return; }
         let front = win::front();
-        self.place_bar(Some(front.center));
+        self.bar.go(front.center);
+        // Load what was put away after a long rest. Meanwhile the microphone is already listening.
+        *self.used.lock() = Instant::now();
+        { let (me, l) = (self.clone(), s.languages.clone()); std::thread::spawn(move || me.engine.warm(&l)); }
         win::ACTIVE.store(if mode == Mode::HandsFree { 2 } else { 1 }, Relaxed);
         self.bar(json!({"state": "listening", "mode": mode_name(mode)}));
 
         let (tx, rx) = mpsc::channel();
         let (tx2, me) = (tx.clone(), self.clone());
-        let mut last = Instant::now();
-        let mut level = 0f32;
+        let (mut ear, mut last, mut top) = (bar::Ear::default(), Instant::now(), 0f32);
+        let watched = self.h.get_webview_window("hub").is_some(); // the welcome page shows the voice too
         let cap = audio::capture(audio::Source::Mic(s.mic.clone()), move |x| {
-            level = level.max((x.iter().map(|v| v * v).sum::<f32>() / x.len() as f32).sqrt());
-            if last.elapsed() >= Duration::from_millis(40) { let _ = me.h.emit_to("bar", "level", level); level = 0.0; last = Instant::now(); }
+            for c in x.chunks(320) {
+                let v = ear.hear(c);
+                bar::heard(v);
+                top = top.max(v[0]);
+            }
+            if watched && last.elapsed() >= Duration::from_millis(40) { let _ = me.h.emit_to("hub", "level", top); top = 0.0; last = Instant::now(); }
             let _ = tx2.send(Msg::Audio(x));
         });
         let cap = match cap { Ok(c) => c, Err(x) => { win::ACTIVE.store(0, Relaxed); drop(slot); self.fail(&x); return } };
@@ -142,17 +147,23 @@ impl App {
         let mut r = self.format(&o.text, &o.lang, front, s, words, snippets);
         if let Ok(f) = files.recv_timeout(Duration::from_millis(200)) { r.text = ide::tag(&r.text, &f); }
         let around = around.and_then(|a| a.recv_timeout(Duration::from_millis(60)).ok().flatten());
-        if let Some(a) = &around { if !r.text.is_empty() { r.text = text::fit(&r.text, &a.before, &a.after, o.lang == "en"); } }
+        if let Some(a) = around.as_ref().filter(|_| s.after != "copy") { if !r.text.is_empty() { r.text = text::fit(&r.text, &a.before, &a.after, o.lang == "en"); } }
         if s.sign_emails && !s.email_signature.trim().is_empty() && !r.enter && crate::store::count_words(&r.text) >= 12 && win::category(front, &s.app_categories) == "email" && around.is_none_or(|a| a.before.trim().is_empty()) { r.text = format!("{}\n\n{}", r.text.trim_end(), s.email_signature.trim()); }
         for w in &r.used_words { self.store.bump("dictionary", w); }
         for w in &r.used_snippets { self.store.bump("snippets", w); }
         let mut took = stopped.elapsed();
         if !r.text.is_empty() {
+            if s.after == "copy" {
+                win::copy(&r.text)?;
+                took = stopped.elapsed();
+                self.bar(json!({"state": "done", "text": "Copied. Press Ctrl+V where you want it."}));
+                return self.record(&o, r.text, r.fixes, "dictation", s, front, took);
+            }
             let gap = if s.trailing_space && !r.enter && !r.text.ends_with(char::is_whitespace) { " " } else { "" };
             if win::dry().is_none() && win::out_of_reach(win::front().hwnd) {
                 win::copy(&r.text)?;
                 self.bar(json!({"state": "done", "text": "This app runs as administrator, so Windows won’t let Kontho type in it. Your words are copied: press Ctrl+V."}));
-            } else { win::paste(&format!("{}{gap}", r.text), || { took = stopped.elapsed(); self.bar(json!({"state": "done"})) })?; }
+            } else { win::paste(&format!("{}{gap}", r.text), || { took = stopped.elapsed(); self.bar(json!({"state": "done"})) })?; if s.after == "both" { win::copy(&r.text)?; } }
         } else { self.bar(json!({"state": "done"})); }
         if r.enter { win::press_enter(); }
         else if s.auto_learn && s.learn_everywhere && s.context_aware && !r.text.is_empty() { self.learn_from_edits(r.text.clone()); }
@@ -188,7 +199,7 @@ impl App {
         self.record(o, new, 0, "command", s, front, took)
     }
     fn polish_selection(&self) -> Res<()> {
-        self.place_bar(Some(win::front().center));
+        self.bar.go(win::front().center);
         let s = self.cfg();
         self.bar(json!({"state": "thinking"}));
         let sel = win::selection();
@@ -213,8 +224,8 @@ impl App {
             "scratchpad" => { self.open_notepad(); Ok(()) }
             "clipboard" => { self.open_clips(); Ok(()) }
             "meeting" => { let on = self.meeting.lock().is_some(); if on { self.meeting_stop().map(|_| ()) } else { self.meeting_start(None, None, false).map(|_| ()) } }
-            "offerYes" => { let o = self.offer.lock().take(); match o { Some(o) if o.what == "start" => self.meeting_start(Some(o.title).filter(|t| !t.is_empty()), None, false).map(|_| ()), Some(_) => self.meeting_stop().map(|_| ()), None => Ok(()) }.inspect(|_| self.bar_as_set()) }
-            "offerNo" => { *self.offer.lock() = None; self.bar_as_set(); Ok(()) }
+            "offerYes" => { let o = self.offer.lock().take(); match o { Some(o) if o.what == "start" => self.meeting_start(Some(o.title).filter(|t| !t.is_empty()), None, false).map(|_| ()), Some(_) => self.meeting_stop().map(|_| ()), None => Ok(()) } }
+            "offerNo" => { *self.offer.lock() = None; Ok(()) }
             _ => Ok(()),
         };
         if let Err(x) = r { self.fail(&x) }
@@ -320,12 +331,9 @@ impl App {
     }
 
     // ---- things that happen by themselves: calendar, calls, focus mode
-    fn bar_as_set(&self) { let s = self.cfg(); if let Some(w) = self.h.get_webview_window("bar") { let _ = if s.show_bar || self.active.lock().is_some() || self.offer.lock().is_some() { w.show() } else { w.hide() }; } }
     fn ask(&self, what: &str, title: &str, text: String, yes: &str) {
         if self.active.lock().is_some() { return }
         *self.offer.lock() = Some(Offer { what: what.into(), title: title.into() });
-        self.place_bar(None);
-        if let Some(w) = self.h.get_webview_window("bar") { let _ = w.show(); }
         self.bar(json!({"state": "ask", "text": text, "yes": yes}));
     }
     fn read_calendars(&self) {
@@ -358,7 +366,7 @@ impl App {
             std::thread::sleep(Duration::from_secs(1));
             tick += 1;
             self.focus_check();
-            if tick % 20 == 0 { self.llm.rest(); }
+            if tick % 20 == 0 { self.llm.rest(); self.tidy(); }
             if tick % 30 == 10 && !clash && self.active.lock().is_none() { if let Some(r) = win::rival() {
                 clash = true;
                 self.fail(&format!("{r} is running too and uses the same shortcuts. Quit one of the two, or both will type."));
@@ -390,15 +398,32 @@ impl App {
         if s.clip_ignore.iter().any(|x| x.eq_ignore_ascii_case(&app)) { return }
         if let Some(c) = clip::read(s.clip_images) { match self.clips.add(&c, &app) { Ok(Some(id)) => { if id % 40 == 0 { let _ = self.clips.prune(&s); } self.changed("clips") } Ok(None) => {} Err(x) => eprintln!("clipboard history: {x}") } }
     }
-    fn open_clips(&self) {
+    fn open_clips(self: &Arc<Self>) {
         let target = win::front().hwnd;
+        *self.clips_used.lock() = Instant::now();
+        let show = |w: &tauri::WebviewWindow| { self.place_clips(w); let _ = self.h.emit_to("clips", "open", ()); if win::dry().is_none() { let _ = w.show(); let _ = w.set_focus(); } };
         if let Some(w) = self.h.get_webview_window("clips") {
             if w.is_visible().unwrap_or(false) { let _ = w.hide(); return }
             *self.clip_target.lock() = target;
-            self.place_clips(&w);
-            let _ = self.h.emit_to("clips", "open", ());
-            if win::dry().is_none() { let _ = w.show(); let _ = w.set_focus(); }
+            return show(&w);
         }
+        *self.clip_target.lock() = target;
+        let me = self.clone();
+        let made = WebviewWindowBuilder::new(&self.h, "clips", WebviewUrl::App("clips.html".into())).title("Kontho clipboard").inner_size(CLIPS.0, CLIPS.1).decorations(false).shadow(true).always_on_top(true).skip_taskbar(true).resizable(false).focused(false).visible(false)
+            .on_page_load(move |w, p| if p.event() == tauri::webview::PageLoadEvent::Finished { me.place_clips(&w); if win::dry().is_none() { let _ = w.show(); let _ = w.set_focus(); } }).build();
+        match made {
+            Ok(w) => { let (w2, me) = (w.clone(), self.clone()); w.on_window_event(move |ev| match ev {
+                tauri::WindowEvent::Focused(false) => { *me.clips_used.lock() = Instant::now(); let _ = w2.hide(); }
+                tauri::WindowEvent::CloseRequested { api, .. } => { api.prevent_close(); let _ = w2.hide(); }
+                _ => {}
+            }); }
+            Err(x) => self.fail(&format!("The clipboard window could not be opened: {x}")),
+        }
+    }
+    /// After a while without use, give memory back: the clipboard window goes after five minutes, the speech models after ten.
+    fn tidy(&self) {
+        if self.clips_used.lock().elapsed() > rest() / 2 { if let Some(w) = self.h.get_webview_window("clips") { if !w.is_visible().unwrap_or(true) { let _ = w.destroy(); } } }
+        if self.active.lock().is_none() && self.meeting.lock().is_none() && self.used.lock().elapsed() > rest() { self.engine.rest(); }
     }
     /// Next to the mouse, but always completely on that screen.
     fn place_clips(&self, w: &tauri::WebviewWindow) {
@@ -416,7 +441,7 @@ impl App {
         if let Some(w) = self.h.get_webview_window("hub") { let _ = w.unminimize(); let _ = w.show(); let _ = w.set_focus(); return; }
         let h = self.h.clone();
         std::thread::spawn(move || { // building a window from the main thread's event handler would deadlock
-            let _ = WebviewWindowBuilder::new(&h, "hub", WebviewUrl::App("index.html".into())).title("Kontho").inner_size(1080.0, 740.0).min_inner_size(820.0, 560.0).center().decorations(false).shadow(true).build();
+            let _ = WebviewWindowBuilder::new(&h, "hub", WebviewUrl::App("index.html".into())).title("Kontho").inner_size(1080.0, 740.0).min_inner_size(820.0, 560.0).center().decorations(false).shadow(true).visible(win::on_screen()).focused(win::on_screen()).build();
         });
     }
     fn open_notepad(&self) {
@@ -427,33 +452,18 @@ impl App {
         let h = self.h.clone();
         std::thread::spawn(move || { let _ = WebviewWindowBuilder::new(&h, "notepad", WebviewUrl::App("index.html#notepad".into())).title("Kontho scratchpad").inner_size(420.0, 460.0).min_inner_size(300.0, 240.0).always_on_top(true).decorations(false).shadow(true).build(); });
     }
-    /// Bottom centre of the monitor the user is working on, above the taskbar.
-    fn place_bar(&self, at: Option<(i32, i32)>) {
-        let Some(w) = self.h.get_webview_window("bar") else { return };
-        let (x, y) = at.unwrap_or_else(win::cursor);
-        let mons = w.available_monitors().unwrap_or_default();
-        let inside = |m: &&tauri::Monitor| { let (p, s) = (m.position(), m.size()); x >= p.x && y >= p.y && x < p.x + s.width as i32 && y < p.y + s.height as i32 };
-        let Some(m) = mons.iter().find(inside).cloned().or_else(|| w.primary_monitor().ok().flatten()) else { return };
-        let (a, sz) = (m.work_area(), m.scale_factor());
-        let (bw, bh) = ((BAR.0 * sz) as i32, (BAR.1 * sz) as i32);
-        let (ax, ay, aw, ah) = (a.position.x, a.position.y, a.size.width as i32, a.size.height as i32);
-        // The bar sits at the bottom of its window, so at a side the window goes a little above the middle.
-        let at = match self.settings.lock().bar_place.as_str() {
-            "left" => (ax, ay + ah / 2 - bh + (30.0 * sz) as i32, sz),
-            "right" => (ax + aw - bw, ay + ah / 2 - bh + (30.0 * sz) as i32, sz),
-            _ => (ax + (aw - bw) / 2, ay + ah - bh, sz),
-        };
-        if std::mem::replace(&mut *self.bar_at.lock(), at) == at { return } // already there
-        let _ = w.set_size(tauri::PhysicalSize::new(bw as u32, bh as u32));
-        let _ = w.set_position(PhysicalPosition::new(at.0, at.1));
-    }
     fn apply(&self, s: &Settings) {
         win::set_bindings(&s.shortcuts, &s.mouse_button);
-        self.bar_as_set();
-        if s.bar_place != "bottom" || self.bar_at.lock().2 > 0.0 { self.place_bar(None); }
+        self.bar.look(look(s));
     }
 }
-const BAR: (f64, f64) = (560.0, 200.0);
+fn look(s: &Settings) -> Look {
+    Look { glow: s.bar_look == "glow", color: s.bar_color.clone(), accent: s.accent.clone(), place: s.bar_place.clone(), show: s.show_bar, keys: s.shortcuts.get("dictate").map(|k| k.split('+').map(Into::into).collect()).unwrap_or_default() }
+}
+/// What a click or a page of the app asks for
+fn wish(what: &str) -> Hot { match what { "handsFree" => Hot::Start(Mode::HandsFree), "command" => Hot::Start(Mode::Command), "stop" => Hot::Stop, "cancel" => Hot::Cancel, x => Hot::Action(x.into()) } }
+/// How long Kontho may sit unused before it gives memory back
+fn rest() -> Duration { Duration::from_secs(if win::dry().is_some() { std::env::var("KONTHO_REST").ok().and_then(|x| x.parse().ok()) } else { None }.unwrap_or(600)) }
 const CLIPS: (f64, f64) = (430.0, 540.0);
 /// The calling app that is using the microphone, if any. Browsers only count when a call page is in front.
 fn calling_app() -> Option<String> {
@@ -468,8 +478,8 @@ fn calling_app() -> Option<String> {
 fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::HandsFree => "handsFree", Mode::Command => "command" } }
 
 // ---- commands. Anything that may wait runs off the main thread (async).
-/// The bar has finished showing something.
-#[tauri::command(async)] fn bar_idle(a: A) { if !a.cfg().show_bar { a.bar_as_set() } }
+/// Let the bar move as if someone were speaking, to try out a look.
+#[tauri::command] fn bar_demo(a: A) { a.bar.demo() }
 /// The few pages the About page can open, in the user's own browser. Fixed here, so nothing else can ask for another address.
 #[tauri::command(async)] fn open_link(what: String) -> Res<()> {
     let url = match what.as_str() {
@@ -657,12 +667,8 @@ fn data_url(kind: &str, b: &[u8]) -> Res<String> { use base64::Engine as _; Ok(f
 #[tauri::command] fn import_data(a: A, data: Value) -> Res<usize> { let n = a.store.import(&data)?; for w in ["dictionary", "notes"] { a.changed(w) } Ok(n) }
 #[tauri::command(async)] fn polish_text(a: A, text: String) -> Res<Value> { a.polish(&a.cfg(), &text).map(|(t, rules)| json!({"text": t, "rulesOnly": rules})) }
 #[tauri::command] fn copy_text(text: String) -> Res<()> { win::copy(&text) }
-#[tauri::command] fn control(a: A, what: String) -> Res<()> {
-    let h = match what.as_str() { "handsFree" => Hot::Start(Mode::HandsFree), "command" => Hot::Start(Mode::Command), "stop" => Hot::Stop, "cancel" => Hot::Cancel, x => Hot::Action(x.into()) };
-    a.hot.send(h).map_err(e)
-}
+#[tauri::command] fn control(a: A, what: String) -> Res<()> { a.hot.send(wish(&what)).map_err(e) }
 #[tauri::command] fn capture_shortcut(on: bool) { win::capture_shortcut(on) }
-#[tauri::command] fn bar_rect(a: A, rect: [f64; 4]) { *a.bar_rect.lock() = rect; }
 #[tauri::command(async)] fn open_hub(a: A) { a.show_hub() }
 
 fn controller(a: Arc<App>, rx: mpsc::Receiver<Hot>) {
@@ -677,32 +683,18 @@ fn controller(a: Arc<App>, rx: mpsc::Receiver<Hot>) {
         }
     }
 }
-/// The bar window is larger than what it shows. Clicks go through it except where something is drawn.
-fn bar_hover(a: Arc<App>) {
-    let (mut over, mut since, mut wait, mut n) = (None, Instant::now(), 60, 0u32);
-    loop {
-        std::thread::sleep(Duration::from_millis(wait));
-        let c = win::cursor();
-        if since.elapsed() > Duration::from_millis(1500) { since = Instant::now(); if a.active.lock().is_none() && a.offer.lock().is_none() { a.place_bar(None); n += 1; if n % 8 == 0 { if let Some(w) = a.h.get_webview_window("bar") { let _ = w.set_always_on_top(true); } } } } // other windows that want to be on top may have covered it
-        // Positions are remembered, not asked for: asking the window 16 times a second would wake the interface every time.
-        let ((px, py, sc), r) = (*a.bar_at.lock(), *a.bar_rect.lock());
-        let (x, y) = ((c.0 - px) as f64 / sc.max(0.1), (c.1 - py) as f64 / sc.max(0.1));
-        let now = x >= r[0] && y >= r[1] && x <= r[0] + r[2] && y <= r[1] + r[3];
-        wait = if x > -300.0 && y > -300.0 && x < BAR.0 + 300.0 { 50 } else { 160 };
-        if over != Some(now) { over = Some(now); if let Some(w) = a.h.get_webview_window("bar") { let _ = w.set_ignore_cursor_events(!now); let _ = a.h.emit_to("bar", "hover", now); } }
-    }
-}
-
 pub fn run() {
     let (hot, rx) = mpsc::channel();
     let hot2 = hot.clone();
-    let mut builder = tauri::Builder::default();
+    // Tauri otherwise asks Windows for raw keyboard input for its windows. Then, whenever such a window has the focus, Windows does not
+    // call this program's own shortcut listener, and every shortcut is dead until another program is in front.
+    let mut builder = tauri::Builder::default().device_event_filter(tauri::DeviceEventFilter::Always);
     // Tests run several copies side by side.
     if win::dry().is_none() { builder = builder.plugin(tauri_plugin_single_instance::init(|h, _, _| if let Some(a) = h.try_state::<Arc<App>>() { a.show_hub() })); }
     builder
         .invoke_handler(tauri::generate_handler![get_state, save_settings, download_models, remove_model, history, edit_history, delete_history, clear_history, retry_history, history_audio, dictionary, save_word, star_word,
             snippets, save_snippet, remove, notes, save_note, insights, start_meeting, stop_meeting, meetings, meeting, save_meeting, summarise_meeting, polish_text, rename_speaker, slide_list, slide, delete_slide, upcoming, check_calendar, set_focus, llm_download, llm_pause, llm_remove, llm_try, speaker_download,
-            clips, clip_stats, clip_text, clip_image, clip_add, clip_pin, clip_organise, clip_edit, clip_delete, clip_clear, clip_paste, clip_rewrite, clips_hide, export_data, import_data, copy_text, control, bar_idle, open_link, rehearse, capture_shortcut, bar_rect, open_hub])
+            clips, clip_stats, clip_text, clip_image, clip_add, clip_pin, clip_organise, clip_edit, clip_delete, clip_clear, clip_paste, clip_rewrite, clips_hide, export_data, import_data, copy_text, control, bar_demo, open_link, rehearse, capture_shortcut, open_hub])
         .setup(move |t| {
             let h = t.handle().clone();
             let dir = std::env::var_os("KONTHO_DATA").map(Into::into).map_or_else(|| h.path().app_data_dir(), Ok)?;
@@ -715,21 +707,12 @@ pub fn run() {
             let engine = Engine::new(dir.join("models"), std::env::current_exe()?.with_file_name("speech"));
             let (llm, clips) = (Llm::new(dir.join("models")), Clips::open(&dir)?);
             let _ = clips.prune(&s);
-            let app = Arc::new(App { h: h.clone(), store, engine, llm, clips, clip_target: Mutex::default(), events: Mutex::default(), calendar_errors: Mutex::default(), offer: Mutex::default(), focus: Mutex::default(), bar_at: Mutex::default(), settings: Mutex::new(s.clone()), active: Mutex::default(), meeting: Mutex::default(), hot: hot2.clone(), bar_rect: Mutex::default(), downloading: AtomicBool::new(false) });
+            let tx = hot2.clone();
+            let bar = Bar::start(look(&s), move |w| { let _ = tx.send(wish(w)); })?;
+            let app = Arc::new(App { h: h.clone(), store, engine, llm, clips, clip_target: Mutex::default(), events: Mutex::default(), calendar_errors: Mutex::default(), offer: Mutex::default(), focus: Mutex::default(), settings: Mutex::new(s.clone()), active: Mutex::default(), meeting: Mutex::default(), hot: hot2.clone(), bar, used: Mutex::new(Instant::now()), clips_used: Mutex::new(Instant::now()), downloading: AtomicBool::new(false) });
             t.manage(app.clone());
 
-            WebviewWindowBuilder::new(&h, "bar", WebviewUrl::App("bar.html".into())).title("Kontho bar").inner_size(BAR.0, BAR.1).transparent(true).decorations(false).shadow(false)
-                .always_on_top(true).skip_taskbar(true).resizable(false).focused(false).focusable(false).visible(false).build()?;
-            app.place_bar(None);
             app.apply(&s);
-            // Made now and kept hidden, so that it is there the instant the shortcut is pressed.
-            let cw = WebviewWindowBuilder::new(&h, "clips", WebviewUrl::App("clips.html".into())).title("Kontho clipboard").inner_size(CLIPS.0, CLIPS.1).decorations(false).shadow(true).always_on_top(true).skip_taskbar(true).resizable(false).focused(false).visible(false).build()?;
-            let w2 = cw.clone();
-            cw.on_window_event(move |ev| match ev {
-                tauri::WindowEvent::Focused(false) => { let _ = w2.hide(); }
-                tauri::WindowEvent::CloseRequested { api, .. } => { api.prevent_close(); let _ = w2.hide(); }
-                _ => {}
-            });
 
             let item = |id: &str, t: &str| MenuItem::with_id(&h, id, t, true, None::<&str>);
             let sep = || PredefinedMenuItem::separator(&h);
@@ -749,13 +732,12 @@ pub fn run() {
             let a = app.clone();
             std::thread::spawn(move || controller(a, rx));
             let a = app.clone();
-            std::thread::spawn(move || bar_hover(a));
-            let a = app.clone();
             std::thread::spawn(move || { // warm up, so the first dictation is as quick as the rest
                 a.engine.warm(&s.languages);
                 log("ready");
                 if s.open_at_login && win::dry().is_none() { let _ = win::open_at_login(true); } // the program may have moved
                 // Make sure that shortcuts arrive, and say so if they don't: a dead shortcut looks like a dead app.
+                if win::dry().is_some() && std::env::var_os("KONTHO_LISTEN").is_some() { std::thread::sleep(Duration::from_secs(3)); log(&format!("test: own window in front: {}", win::own_window_in_front())); }
                 if win::hears_keys() || { std::thread::sleep(Duration::from_secs(9)); win::hears_keys() } { log("shortcuts: checked, they arrive") } else { a.fail("Windows isn’t passing key presses to Kontho, so shortcuts won’t work. Quit Kontho from the tray icon and start it again.") }
             });
             let a = app.clone();

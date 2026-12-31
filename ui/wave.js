@@ -47,8 +47,8 @@ export function wave(host, { bars = 27, width = 150, height = 34, gap = 2.6 } = 
   kick();
   return {
     svg,
-    /** rms 0..1 from the microphone, mapped so quiet speech is still visible */
-    level(r) { level = Math.max(level, Math.min(1, Math.max(0, (20 * Math.log10(r + 1e-6) + 52) / 38))); },
+    /** how loud, 0..1 */
+    level(r) { level = Math.max(level, Math.min(1, r)); },
     set(s) { state = s; if (s !== 'listen') hist.fill(0); tick.setAttribute('stroke-dashoffset', s === 'done' ? 0 : 1); kick(); },
   };
 }

@@ -1,6 +1,7 @@
 mod app;
 mod asr;
 mod audio;
+mod bar;
 mod cal;
 mod clip;
 mod diar;

@@ -151,7 +151,7 @@ unsafe extern "system" fn mouse(code: i32, wp: WPARAM, lp: LPARAM) -> LRESULT {
 
 pub fn install(tx: Sender<Hot>) {
     let _ = TX.set(tx);
-    if dry().is_some() { return; }
+    if deaf() { return; }
     std::thread::spawn(|| unsafe {
         THREAD.store(GetCurrentThreadId(), Relaxed);
         let _ = SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL); // Windows drops a listener that answers late
@@ -189,9 +189,10 @@ pub fn rival() -> Option<&'static str> {
     unsafe { windows::Win32::System::ProcessStatus::EnumProcesses(ids.as_mut_ptr(), std::mem::size_of_val(&ids) as u32, &mut got).ok()?; }
     ids[..got as usize / 4].iter().any(|p| exe_of(*p).to_lowercase().ends_with("wispr flow.exe")).then_some("Wispr Flow")
 }
+pub fn own_window_in_front() -> bool { let mut p = 0; unsafe { GetWindowThreadProcessId(GetForegroundWindow(), Some(&mut p)); } p == std::process::id() }
 /// Does the listener hear keys? Sends an unassigned key that no program reacts to, and waits for it to come by.
 pub fn hears_keys() -> bool {
-    if dry().is_some() { return true; }
+    if deaf() { return true; }
     let n = SEEN.load(Relaxed);
     tap_keys(&[0xE8]);
     (0..50).any(|_| { std::thread::sleep(Duration::from_millis(10)); SEEN.load(Relaxed) != n })
@@ -373,6 +374,10 @@ pub fn paste_formats(items: &[(Format, Vec<u8>)], into: Option<isize>) -> Res<()
     Ok(())
 }
 
+/// Tests keep the windows of the app off the screen, unless they want to look at them.
+pub fn on_screen() -> bool { dry().is_none() || std::env::var_os("KONTHO_SHOW").is_some() }
+/// A dry run does not listen to the real keyboard, unless KONTHO_LISTEN asks for it: to test the listener inside the whole app.
+fn deaf() -> bool { dry().is_some() && std::env::var_os("KONTHO_LISTEN").is_none() }
 /// Dry run (KONTHO_DRY, for tests): no key presses, no clipboard, no hooks. Its value stands in for the selected text.
 pub fn dry() -> Option<String> { std::env::var("KONTHO_DRY").ok() }
 static PASTING: Mutex<()> = Mutex::new(());
@@ -530,6 +535,22 @@ pub fn microphone_users() -> Vec<String> {
 
 #[cfg(test)]
 mod tests {
+    /// The real listener of Windows, which dry runs leave out. It sends only the unassigned key that Kontho itself uses for its check,
+    /// and has no shortcuts, so nobody at the keyboard notices.   cargo test the_real_listener --profile quick -- --ignored --nocapture
+    #[test] #[ignore] fn the_real_listener_hears_keys() {
+        let hears = |what: &str| { let t = Instant::now(); let ok = super::hears_keys(); println!("{what}: {ok} after {} ms", t.elapsed().as_millis()); ok };
+        super::install(std::sync::mpsc::channel().0);
+        std::thread::sleep(Duration::from_millis(300));
+        let alone = hears("listener alone");
+        let bar = crate::bar::Bar::start(crate::bar::Look { glow: false, color: String::new(), accent: String::new(), place: "bottom".into(), show: false, keys: vec![] }, |_| {}).unwrap();
+        std::thread::sleep(Duration::from_millis(500));
+        let with = hears("with the bar");
+        std::thread::sleep(Duration::from_millis(8500));
+        let later = hears("after the listener was renewed");
+        drop(bar);
+        assert!(alone && with && later);
+    }
+
     use super::*;
     struct T { k: Keys, b: Vec<(String, BTreeSet<u16>)>, t: Instant, active: u8, out: Vec<Hot> }
     impl T {

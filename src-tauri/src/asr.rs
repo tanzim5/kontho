@@ -130,64 +130,69 @@ impl Engine {
         Ok((join(&t.flatten().collect::<Vec<_>>()), lang))
     }
 
-    /// Recognise while the user speaks, so that almost nothing is left to compute when they stop.
+    /// Recognise while the user speaks: `partial` gets the words as they come, and almost nothing is left to compute at the end.
     pub fn live(&self, langs: &[String], phrases: &[String], rx: &Receiver<Msg>, mut partial: impl FnMut(&str)) -> Res<Outcome> {
-        let mut audio: Vec<f32> = vec![];
-        let mut lang = if let [l] = langs { Some(l.clone()) } else { None };
-        let mut tried = 0;
-        while lang.is_none() {
-            match rx.recv() {
-                Ok(Msg::Audio(x)) => audio.extend(x),
-                Ok(Msg::Cancel) => return Ok(Outcome { cancelled: true, audio, ..Default::default() }),
-                Ok(Msg::Stop) | Err(_) => { // short utterance: decide on all of it
-                    let (text, lang) = self.transcribe(&audio, langs, phrases)?;
+        let bias: Vec<&str> = phrases.iter().map(String::as_str).collect();
+        let (mut audio, t0): (Vec<f32>, _) = (vec![], std::time::Instant::now());
+        let one = langs.len() < 2;
+        let mut lang = if one { Some(langs.first().map_or("en".to_string(), Clone::clone)) } else { None };
+        // When to listen for the language (again): a first guess at once, so that words show up right away, then a few more looks.
+        let (mut look, mut doubt) = (RATE / 2, false);
+        'again: loop {
+            let m = match &lang { Some(l) => Some(self.models(l)?), None => None };
+            // low_cpu spaces out the preview's re-decodes; the clock lets a fast PC do them more often than a slow one.
+            let mut s = match (&m, &lang) {
+                (Some(m), Some(l)) => { let mut s = Session::new(m, l, tinyasr::Options { low_cpu: true, clock: Some(Box::new(move || t0.elapsed().as_secs_f64())), ..Default::default() })?; s.set_context_phrases(&bias, BIAS); Some(s) }
+                _ => None,
+            };
+            let mut done: Vec<Word> = vec![];
+            let mut fed = 0; // how much of `audio` the live pass has heard
+            loop {
+                // Small bites, so that "stop" is noticed at once even with a backlog.
+                let to = audio.len().min(fed + RATE / 2);
+                if let Some(s) = &mut s { if to > fed {
+                    if let Some(t) = apply(s.push(&audio[fed..to]), &mut done) { if !t.is_empty() { partial(&t) } }
+                    fed = to;
+                } } else { fed = audio.len() }
+                let mut stop = false;
+                let mut next = if fed == audio.len() { rx.recv().map_or(Some(Msg::Stop), Some) } else { None };
+                loop { // take everything that queued up meanwhile
+                    match next.take() {
+                        Some(Msg::Audio(x)) => audio.extend(x),
+                        Some(Msg::Cancel) => return Ok(Outcome { cancelled: true, audio, lang: lang.unwrap_or_default(), ..Default::default() }),
+                        Some(Msg::Stop) => { stop = true; break }
+                        None => {}
+                    }
+                    match rx.try_recv() { Ok(x) => next = Some(x), Err(std::sync::mpsc::TryRecvError::Empty) => break, Err(_) => { stop = true; break } }
+                }
+                if stop {
+                    // Decoding a whole short clip at once is faster than finishing the live pass, and hears it in full context.
+                    // It is also the way out when the live pass has fallen behind.
+                    let (len, behind) = (audio.len(), audio.len() - fed);
+                    if let (Some(s), Some(l), false) = (&mut s, &lang, len < RATE * 30 || (behind > RATE && len < RATE * 180)) {
+                        apply(s.push(&audio[fed..]), &mut done);
+                        apply(s.finish(), &mut done);
+                        return Ok(Outcome { text: join(&done), lang: l.clone(), audio, cancelled: false });
+                    }
+                    let settled = lang.filter(|_| one || len > RATE * 12);
+                    let (text, lang) = match settled { Some(l) => self.transcribe(&audio, &[l], phrases)?, None => self.transcribe(&audio, langs, phrases)? };
                     return Ok(Outcome { text, lang, audio, cancelled: false });
                 }
-            }
-            if audio.len() >= tried + RATE * 3 / 2 {
-                tried = audio.len();
-                if let Some((l, p)) = self.detect(&audio, langs)? { if p > 0.8 || audio.len() > RATE * 5 { lang = Some(l) } }
-            }
-        }
-        let lang = lang.unwrap();
-        let m = self.models(&lang)?;
-        // low_cpu spaces out the preview's re-decodes: a third less work, and Bengali no longer lags on long sentences.
-        let mut s = Session::new(&m, &lang, tinyasr::Options { low_cpu: true, ..Default::default() })?;
-        s.set_context_phrases(&phrases.iter().map(String::as_str).collect::<Vec<_>>(), BIAS);
-        let mut done: Vec<Word> = vec![];
-        let mut fed = 0; // how much of `audio` the live pass has heard
-        loop {
-            // Small bites, so that "stop" is noticed at once even with a backlog.
-            let to = audio.len().min(fed + RATE / 2);
-            if to > fed {
-                if let Some(t) = apply(s.push(&audio[fed..to]), &mut done) { partial(&t) }
-                fed = to;
-            }
-            let mut stop = false;
-            let mut next = if fed == audio.len() { rx.recv().map_or(Some(Msg::Stop), Some) } else { None };
-            loop { // take everything that queued up meanwhile
-                match next.take() {
-                    Some(Msg::Audio(x)) => audio.extend(x),
-                    Some(Msg::Cancel) => return Ok(Outcome { cancelled: true, audio, lang, ..Default::default() }),
-                    Some(Msg::Stop) => { stop = true; break }
-                    None => {}
+                if !one && audio.len() >= look && look <= RATE * 12 {
+                    let found = self.detect(&audio, langs)?.map(|x| x.0);
+                    look = audio.len() + if found.is_none() { RATE / 4 } else if audio.len() < RATE * 4 { RATE / 2 } else { RATE * 2 };
+                    if let Some(l) = found {
+                        let other = lang.as_ref() != Some(&l);
+                        // Early on every new answer counts. Later it takes two in a row, or one odd word would turn the whole text around.
+                        if other && (lang.is_none() || audio.len() < RATE * 5 / 2 || doubt) { lang = Some(l); doubt = false; continue 'again }
+                        doubt = other;
+                    }
                 }
-                match rx.try_recv() { Ok(x) => next = Some(x), Err(std::sync::mpsc::TryRecvError::Empty) => break, Err(_) => { stop = true; break } }
-            }
-            if stop {
-                // Decoding a whole short clip at once is faster than finishing the live pass, and hears it in full context.
-                // It is also the way out when the live pass has fallen behind.
-                let (len, behind) = (audio.len(), audio.len() - fed);
-                if len < RATE * 30 || (behind > RATE && len < RATE * 180) {
-                    let (text, lang) = self.transcribe(&audio, &[lang], phrases)?;
-                    return Ok(Outcome { text, lang, audio, cancelled: false });
-                }
-                apply(s.push(&audio[fed..]), &mut done);
-                apply(s.finish(), &mut done);
-                return Ok(Outcome { text: join(&done), lang, audio, cancelled: false });
             }
         }
     }
+    /// Give the memory back. The models are read again, within half a second, when someone starts to speak.
+    pub fn rest(&self) { self.loaded.lock().clear(); *self.lid.lock() = None; }
     /// Load what these languages need, so that the first dictation is as quick as the rest.
     pub fn warm(&self, langs: &[String]) {
         if langs.len() > 1 { let _ = self.lid(); }
@@ -282,5 +287,29 @@ mod tests {
         // Without the included files everything is a download, as before.
         assert_eq!(Engine::new(dir.join("models"), dir.join("none")).missing(&l(&["en", "bn"])).len(), 5);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+    /// How long after a word is spoken it can be read, with sound that arrives as from a real microphone.
+    /// KONTHO_CLIPS="a.wav;b.wav" cargo test live_delay --profile quick -- --ignored --nocapture
+    #[test] #[ignore] fn live_delay() {
+        let t = std::time::Instant::now();
+        let en = Engine::new(std::env::temp_dir().join("kontho-none"), PathBuf::from("speech"));
+        let l: Vec<String> = vec!["en".into(), "bn".into()];
+        en.warm(&l); println!("models loaded in {:?}", t.elapsed());
+        let clips = std::env::var("KONTHO_CLIPS").unwrap();
+        std::thread::scope(|sc| for f in clips.split(';') { let (en, l) = (&en, &l); sc.spawn(move || {
+            let a = read_wav(f.as_ref()).unwrap();
+            let words = |gain: f32| en.transcribe(&a.iter().map(|x| x * gain).collect::<Vec<_>>(), l, &[]).unwrap();
+            let (full, lang) = words(1.0);
+            println!("{f} {lang}: {full}"); for g in [0.1f32, 0.03] { println!("   {:.0} dB: {}", 20.0 * g.log10(), words(g).0); }
+            let m = en.models(&lang).unwrap(); let mut t = Transcription::new(&m, &lang, tinyasr::DEFAULT_BEAM).unwrap(); t.push(&a); t.finish();
+            let ends: Vec<f32> = t.flatten().map(|w| w.end).collect();
+            let (tx, rx) = std::sync::mpsc::channel(); let t0 = std::time::Instant::now();
+            let a2 = a.clone(); let h = std::thread::spawn(move || { for (i, c) in a2.chunks(160).enumerate() { std::thread::sleep(std::time::Duration::from_millis(10 * (i as u64 + 1)).saturating_sub(t0.elapsed())); let _ = tx.send(Msg::Audio(c.to_vec())); } let _ = tx.send(Msg::Stop); std::time::Instant::now() });
+            let mut seen: Vec<(f32, usize)> = vec![];
+            let o = en.live(l, &[], &rx, |t| seen.push((t0.elapsed().as_secs_f32(), t.split_whitespace().count()))).unwrap();
+            let after = h.join().unwrap().elapsed();
+            let mut lag: Vec<f32> = ends.iter().enumerate().filter_map(|(i, e)| seen.iter().find(|x| x.1 > i).map(|x| x.0 - e)).collect(); let n = lag.len(); lag.sort_by(f32::total_cmp);
+            println!("   {} live: first words at {:.2}s (the first one ended at {:.2}s), {} updates, word lag median {:.2}s, worst tenth {:.2}s; finished {:?} after the end\n   {}", f, seen[0].0, ends[0], seen.len(), lag[n / 2], lag[n * 9 / 10], after, o.text);
+        }); });
     }
 }

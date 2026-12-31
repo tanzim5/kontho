@@ -16,17 +16,11 @@ export function lch(hex) {
   return [.2104542553 * l + .793617785 * m - .0040720468 * s, Math.hypot(A, B), (Math.atan2(B, A) * 180 / Math.PI + 360) % 360];
 }
 export const isColor = x => /^#[0-9a-f]{6}$/i.test(x ?? '');
-const near = (a, b) => ((b - a + 540) % 360) - 180;
-/** Five steps from the dark glass to the hottest light. The bright end leans to yellow or cyan, whichever is closer, as real light does. */
-export function ramp(hex) {
-  const [, c, h] = lch(hex), k = Math.min(1, c / .14), to = Math.abs(near(h, 95)) < Math.abs(near(h, 205)) ? near(h, 95) : near(h, 205), lean = Math.sign(to) * Math.min(42, Math.abs(to) * .5);
-  return [[.24, .018 * k, h], [.41, .115 * k, h - lean * .15], [.62 + .16 * k * Math.max(0, 1 - Math.abs(near(h, 95)) / 60), .21 * k, h], [.84, .13 * k, h + lean * .6], [.985, .035 * k, h + lean]].map(rgb);
-}
 /** The same colour, light enough to read on the dark bar */
 export const onDark = hex => { const [, c, h] = lch(hex); return `rgb(${rgb([.8, Math.min(c, .13), h]).map(v => Math.round(v * 255)).join(' ')})`; };
 /** Themes of the app: name and main colour. The rest of each palette is in base.css. */
 export const THEMES = { ocean: ['Ocean', '#2f6bff'], forest: ['Forest', '#1f9d63'], plum: ['Plum', '#8b5cf6'], rose: ['Rose', '#e8467c'], paper: ['Paper', '#c4593a'], graphite: ['Graphite', '#8a8f98'] };
-export const PILLS = [['', 'Same as the look'], ['#19c8a6', 'Mint'], ['#8b5cf6', 'Violet'], ['#ff4f86', 'Rose'], ['#ff7a2f', 'Ember'], ['#f2b705', 'Gold'], ['#c9ced8', 'Silver']];
+export const PILLS = [['', 'Same as the theme'], ['#19c8a6', 'Mint'], ['#8b5cf6', 'Violet'], ['#ff4f86', 'Rose'], ['#ff7a2f', 'Ember'], ['#f2b705', 'Gold'], ['#c9ced8', 'Silver']];
 /** Puts the chosen theme on a window */
 export function dress(s) {
   const t = s.theme, d = document.documentElement.dataset;

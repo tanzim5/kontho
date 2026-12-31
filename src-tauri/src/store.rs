@@ -29,6 +29,8 @@ pub struct Settings {
     pub sounds: bool,
     pub press_enter: bool,
     pub trailing_space: bool,
+    /// Where the words go: "type" them, "copy" them, or "both"
+    pub after: String,
     pub show_bar: bool,
     /// How the voice bar looks: "wave" (bars) or "glow" (liquid light)
     pub bar_look: String,
@@ -105,7 +107,7 @@ impl Default for Settings {
                 ("whatsapp.exe", s("personal")), ("whatsapp.root.exe", s("personal")), ("telegram.exe", s("personal")), ("discord.exe", s("personal")),
                 ("signal.exe", s("personal")), ("messenger.exe", s("personal")),
             ]),
-            mute_audio: true, sounds: true, press_enter: false, trailing_space: true, show_bar: true, bar_look: s("wave"), bar_color: s(""), bar_place: s("bottom"), accent: s("ocean"), rev: 5, live_preview: true,
+            mute_audio: true, sounds: true, press_enter: false, trailing_space: true, after: s("type"), show_bar: true, bar_look: s("wave"), bar_color: s(""), bar_place: s("bottom"), accent: s("ocean"), rev: 5, live_preview: true,
             auto_learn: true, save_audio: false, retention: s("forever"), theme: s("system"), open_at_login: false,
             llm_model: String::new(), llm_device: s("auto"), context_aware: true, learn_everywhere: true, tag_files: true, sign_emails: false, email_signature: String::new(),
             call_prompt: true, tell_speakers: true, slides: false, auto_summary: true, calendars: vec![],

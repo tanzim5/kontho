@@ -8,22 +8,32 @@ Voice dictation for Windows that runs entirely on your computer. Hold **Ctrl + W
 
 It also keeps a searchable clipboard history, takes meeting notes that tell speakers apart, and can rewrite or summarise text with its own language model. No account, no server, no other program.
 
+![The voice bar: thin waves follow your voice while the words appear above it](docs/wave.webp)
+
+The waves move with your voice, and the words appear as you say them. How loud your microphone is doesn't matter: the bar adjusts to it.
+
 ![The main window](docs/home.png)
 
-The voice bar has two looks, bars or liquid light, in any colour. Both are drawn in code.
+## Make it yours
 
-![The voice bar in six colours](docs/bar.png)
+The voice bar has a second look, **Glow**. At rest it is one calm colour; when you speak, soft light comes up around it. Both looks come in any colour, and the app has six themes, light and dark.
+
+![The Glow look in four colours](docs/glow.webp)
 
 ![Choosing the look, colours and theme](docs/looks.png)
 
+When you finish speaking, Kontho types the words, only copies them so that you can paste them yourself, or does both (Settings, Dictation).
+
 ## Install
 
-You need 64-bit Windows 10 or 11. No graphics card is needed: Kontho uses what your processor offers, down to plain SSE2, and without a graphics chip the voice bar shows the simple bars.
+You need 64-bit Windows 10 or 11. No graphics card is needed: Kontho uses what your processor offers, down to plain SSE2. The voice bar is drawn by the processor too, in both looks.
 
 Download the setup file from [Releases](https://github.com/tanzim5/kontho/releases/latest) and open it. It installs for your user only and asks for no administrator rights. The file is not signed with a paid certificate, so Windows may say "Windows protected your PC". If you got it from this page, choose **More info**, then **Run anyway**. The SHA-256 sum of the file is on the release page.
 
 ## How it works
 
+- Kontho is written in Rust. The voice bar, which is always there, is a small native window that draws itself; it needs no browser, and its clock stops when nothing moves. Only the main window and the clipboard popup are web pages, and they exist only while you use them.
+- After ten minutes without dictation the speech models are put away too, and Kontho rests in about 15 MB of memory. They are back within a second when you speak.
 - Speech recognition is [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR), linked into the app as native Rust. English and Bengali come in the installer; the other languages are optional downloads.
 - Rambling is taken out by a 32 KB model of Kontho's own plus rules, in under a millisecond. English for now.
 - The language model ("AI writer") is optional and runs inside Kontho, on the graphics card (Vulkan) if it has room and otherwise on the processor. The helper process that holds it closes after five idle minutes, which frees the memory.
@@ -63,7 +73,7 @@ It adds meeting summaries, free-form rewriting of selected text, and the best cl
 
 ## Build
 
-Needs Rust (MSVC), Node, and for the language engine CMake, Ninja and the Vulkan SDK. The first two steps are only needed once: the language engine (again when `vendor/` changes), and the English and Bengali speech models that go into the installer.
+Needs a current Rust (MSVC), Node, and for the language engine CMake, Ninja and the Vulkan SDK. The first two steps are only needed once: the language engine (again when `vendor/` changes), and the English and Bengali speech models that go into the installer.
 
 ```powershell
 ./scripts/build-llm.ps1
@@ -91,12 +101,12 @@ The installer lands in `src-tauri/target/release/bundle/nsis`. To build, install
 | `src-tauri/src/field.rs`, `ide.rs` | text around the cursor, file names in code editors |
 | `src-tauri/src/store.rs` | SQLite: settings, history, notes, meetings |
 | `vendor/kontho-llm` | C++ bridge between Kontho and llama.cpp |
-| `ui/hub.js`, `clips.js`, `bar.js` | main window, clipboard popup, voice bar |
-| `ui/wave.js` | the voice bar as SVG bars on springs |
-| `ui/light.js` | the voice bar as liquid light: one WebGL shader |
+| `src-tauri/src/bar.rs` | the voice bar: window, motion, light, words; how loud the voice is |
+| `ui/hub.js`, `clips.js` | main window, clipboard popup |
+| `ui/wave.js` | the waves inside the main window |
 | `ui/color.js` | themes and colours |
 
-Tests: `cargo test --lib` in `src-tauri`. For a run without a microphone, set `KONTHO_FAKE_MIC` (and `KONTHO_FAKE_SYSTEM`) to a 16 kHz mono 16-bit WAV, and `KONTHO_DATA` to a scratch folder. Set `KONTHO_DRY` as well (its value stands in for the selected text) so that a test never presses keys or touches the clipboard while someone is using the computer. In such a run, the `rehearse` command plays key presses through the real shortcut code.
+Tests: `cargo test --lib` in `src-tauri`. For a run without a microphone, set `KONTHO_FAKE_MIC` (and `KONTHO_FAKE_SYSTEM`) to a 16 kHz mono 16-bit WAV, and `KONTHO_DATA` to a scratch folder. Set `KONTHO_DRY` as well (its value stands in for the selected text) so that a test never presses keys or touches the clipboard while someone is using the computer. In such a run the windows stay hidden (`KONTHO_SHOW` shows them), and the `rehearse` command plays key presses through the real shortcut code. `KONTHO_LISTEN` turns on the real keyboard listener in such a run, and the log says whether keys arrive.
 
 If something doesn't work, `%APPDATA%\app.kontho.desktop\kontho.log` says what started, stopped or failed. It never contains what was said or typed.
 
