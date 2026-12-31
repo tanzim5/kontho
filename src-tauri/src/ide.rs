@@ -33,7 +33,7 @@ fn project(exe: &str, title: &str) -> Option<PathBuf> {
     pick(dirs, title)
 }
 fn pick(dirs: Vec<PathBuf>, title: &str) -> Option<PathBuf> {
-    let parts: Vec<String> = title.replace(" — ", " - ").split(" - ").map(|x| x.trim().trim_end_matches(" (Workspace)").to_lowercase()).collect();
+    let parts: Vec<String> = (if cfg!(target_os = "macos") { title.replace(" — ", " - ") } else { title.to_string() }).split(" - ").map(|x| x.trim().trim_end_matches(" (Workspace)").to_lowercase()).collect();
     dirs.into_iter().filter(|d| d.file_name().is_some_and(|n| parts.contains(&n.to_string_lossy().to_lowercase())) && d.is_dir()).last()
 }
 fn files(root: &Path) -> Vec<String> {
