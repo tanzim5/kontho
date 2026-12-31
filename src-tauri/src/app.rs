@@ -436,7 +436,13 @@ impl App {
         let Some(m) = mons.iter().find(inside).cloned().or_else(|| w.primary_monitor().ok().flatten()) else { return };
         let (a, sz) = (m.work_area(), m.scale_factor());
         let (bw, bh) = ((BAR.0 * sz) as i32, (BAR.1 * sz) as i32);
-        let at = (a.position.x + (a.size.width as i32 - bw) / 2, a.position.y + a.size.height as i32 - bh, sz);
+        let (ax, ay, aw, ah) = (a.position.x, a.position.y, a.size.width as i32, a.size.height as i32);
+        // The bar sits at the bottom of its window, so at a side the window goes a little above the middle.
+        let at = match self.settings.lock().bar_place.as_str() {
+            "left" => (ax, ay + ah / 2 - bh + (30.0 * sz) as i32, sz),
+            "right" => (ax + aw - bw, ay + ah / 2 - bh + (30.0 * sz) as i32, sz),
+            _ => (ax + (aw - bw) / 2, ay + ah - bh, sz),
+        };
         if std::mem::replace(&mut *self.bar_at.lock(), at) == at { return } // already there
         let _ = w.set_size(tauri::PhysicalSize::new(bw as u32, bh as u32));
         let _ = w.set_position(PhysicalPosition::new(at.0, at.1));
@@ -444,6 +450,7 @@ impl App {
     fn apply(&self, s: &Settings) {
         win::set_bindings(&s.shortcuts, &s.mouse_button);
         self.bar_as_set();
+        if s.bar_place != "bottom" || self.bar_at.lock().2 > 0.0 { self.place_bar(None); }
     }
 }
 const BAR: (f64, f64) = (560.0, 200.0);
@@ -463,6 +470,16 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
 // ---- commands. Anything that may wait runs off the main thread (async).
 /// The bar has finished showing something.
 #[tauri::command(async)] fn bar_idle(a: A) { if !a.cfg().show_bar { a.bar_as_set() } }
+/// The few pages the About page can open, in the user's own browser. Fixed here, so nothing else can ask for another address.
+#[tauri::command(async)] fn open_link(what: String) -> Res<()> {
+    let url = match what.as_str() {
+        "x" => "https://x.com/tanzim31", "code" => "https://github.com/tanzim5/kontho", "releases" => "https://github.com/tanzim5/kontho/releases",
+        "issues" => "https://github.com/tanzim5/kontho/issues", "license" => "https://github.com/tanzim5/kontho/blob/main/LICENSE", "notices" => "https://github.com/tanzim5/kontho/blob/main/NOTICE.md",
+        "privacy" => "https://github.com/tanzim5/kontho/blob/main/PRIVACY.md", _ => return Err("Unknown link.".into()),
+    };
+    if win::dry().is_some() { println!("[link] {url}"); return Ok(()); }
+    win::open_url(url)
+}
 /// Tests only: press keys, as the keyboard would.
 #[tauri::command(async)] fn rehearse(keys: String) -> Res<()> { if win::dry().is_none() { return Err("Only for tests.".into()); } win::rehearse(&keys); Ok(()) }
 #[tauri::command] fn get_state(a: A) -> Value {
@@ -685,7 +702,7 @@ pub fn run() {
     builder
         .invoke_handler(tauri::generate_handler![get_state, save_settings, download_models, remove_model, history, edit_history, delete_history, clear_history, retry_history, history_audio, dictionary, save_word, star_word,
             snippets, save_snippet, remove, notes, save_note, insights, start_meeting, stop_meeting, meetings, meeting, save_meeting, summarise_meeting, polish_text, rename_speaker, slide_list, slide, delete_slide, upcoming, check_calendar, set_focus, llm_download, llm_pause, llm_remove, llm_try, speaker_download,
-            clips, clip_stats, clip_text, clip_image, clip_add, clip_pin, clip_organise, clip_edit, clip_delete, clip_clear, clip_paste, clip_rewrite, clips_hide, export_data, import_data, copy_text, control, bar_idle, rehearse, capture_shortcut, bar_rect, open_hub])
+            clips, clip_stats, clip_text, clip_image, clip_add, clip_pin, clip_organise, clip_edit, clip_delete, clip_clear, clip_paste, clip_rewrite, clips_hide, export_data, import_data, copy_text, control, bar_idle, open_link, rehearse, capture_shortcut, bar_rect, open_hub])
         .setup(move |t| {
             let h = t.handle().clone();
             let dir = std::env::var_os("KONTHO_DATA").map(Into::into).map_or_else(|| h.path().app_data_dir(), Ok)?;

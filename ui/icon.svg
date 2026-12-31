@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
+<defs><linearGradient id="a" x1=".2" y1="0" x2=".5" y2="1"><stop offset="0" stop-color="#5a9bff"/><stop offset=".55" stop-color="#2f62f5"/><stop offset="1" stop-color="#2547e0"/></linearGradient>
+<radialGradient id="b" cx=".5" cy="1.06" r=".72" gradientTransform="matrix(1.25 0 0 1 -.125 0)"><stop offset="0" stop-color="#b8fbff"/><stop offset=".3" stop-color="#63d3ff" stop-opacity=".85"/><stop offset=".68" stop-color="#4f9dff" stop-opacity=".3"/><stop offset="1" stop-color="#4f9dff" stop-opacity="0"/></radialGradient>
+<linearGradient id="c" x1="0" y1="0" x2="0" y2="1"><stop offset=".55" stop-color="#fff"/><stop offset="1" stop-color="#eafcff"/></linearGradient></defs>
+<path fill="url(#a)" d="M512 0C870 0 1024 154 1024 512S870 1024 512 1024 0 870 0 512 154 0 512 0Z"/><path fill="url(#b)" d="M512 0C870 0 1024 154 1024 512S870 1024 512 1024 0 870 0 512 154 0 512 0Z"/>
+<g fill="none" stroke="#fff" stroke-width="100" stroke-linecap="round" stroke-linejoin="round"><path d="M352 264V760"/><path d="M700 264C676 424 578 504 430 512C570 520 676 600 700 760"/></g>
+</svg>

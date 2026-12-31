@@ -30,6 +30,14 @@ pub struct Settings {
     pub press_enter: bool,
     pub trailing_space: bool,
     pub show_bar: bool,
+    /// How the voice bar looks: "wave" (bars) or "glow" (liquid light)
+    pub bar_look: String,
+    /// "#rrggbb", or empty for the colour that goes with the look
+    pub bar_color: String,
+    /// bottom | left | right
+    pub bar_place: String,
+    /// Colour theme of the windows; the list is in ui/color.js
+    pub accent: String,
     /// Which defaults these settings were last brought up to date with
     pub rev: u32,
     pub live_preview: bool,
@@ -97,12 +105,12 @@ impl Default for Settings {
                 ("whatsapp.exe", s("personal")), ("whatsapp.root.exe", s("personal")), ("telegram.exe", s("personal")), ("discord.exe", s("personal")),
                 ("signal.exe", s("personal")), ("messenger.exe", s("personal")),
             ]),
-            mute_audio: true, sounds: true, press_enter: false, trailing_space: true, show_bar: true, rev: 4, live_preview: true,
-            auto_learn: true, save_audio: true, retention: s("forever"), theme: s("system"), open_at_login: false,
+            mute_audio: true, sounds: true, press_enter: false, trailing_space: true, show_bar: true, bar_look: s("wave"), bar_color: s(""), bar_place: s("bottom"), accent: s("ocean"), rev: 5, live_preview: true,
+            auto_learn: true, save_audio: false, retention: s("forever"), theme: s("system"), open_at_login: false,
             llm_model: String::new(), llm_device: s("auto"), context_aware: true, learn_everywhere: true, tag_files: true, sign_emails: false, email_signature: String::new(),
             call_prompt: true, tell_speakers: true, slides: false, auto_summary: true, calendars: vec![],
             focus_apps: vec![], focus_sites: ["youtube", "facebook", "instagram", "reddit", "tiktok", "netflix"].map(s).into(),
-            clip_on: true, clip_images: true, clip_limit: 0, clip_days: 0,
+            clip_on: true, clip_images: false, clip_limit: 0, clip_days: 0,
             clip_ignore: ["keepass.exe", "keepassxc.exe", "1password.exe", "bitwarden.exe", "lastpass.exe", "dashlane.exe", "nordpass.exe", "enpass.exe", "protonpass.exe"].map(s).into(),
             polish: map(&[("Make more concise", true), ("Maintain your tone", true), ("Reword for clarity", true),
                 ("Reorder for readability", true), ("Add structure for readability", false), ("Refine phrasing for impact", false)]),
@@ -146,6 +154,8 @@ fn upgrade(mut v: Value) -> Value {
         v["rev"] = json!(4);
         if let Some(k) = v["shortcuts"].as_object_mut() { k.remove("find"); k.remove("listen"); }
     }
+    // 0.5: pictures and recordings are kept only by those who ask for it. What is there already stays.
+    if v["rev"].as_u64().unwrap_or(0) < 5 { v["clipImages"] = json!(false); v["saveAudio"] = json!(false); v["rev"] = json!(5) }
     v
 }
 
@@ -335,6 +345,20 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test] fn settings_come_up_to_date() {
+        let old: Settings = serde_json::from_value(upgrade(json!({"rev": 4, "clipImages": true, "saveAudio": true, "theme": "dark"}))).unwrap();
+        assert_eq!((old.rev, old.clip_images, old.save_audio, old.theme.as_str(), old.accent.as_str(), old.bar_look.as_str(), old.bar_place.as_str()), (5, false, false, "dark", "ocean", "wave", "bottom"));
+        let chosen: Settings = serde_json::from_value(upgrade(json!({"rev": 5, "clipImages": true, "saveAudio": true}))).unwrap();
+        assert!(chosen.clip_images && chosen.save_audio);
+        let fresh = Settings::default(); assert!(!fresh.clip_images && !fresh.save_audio && fresh.rev == 5);
+    }
+    /// What the app shows and what is published must be the same policy.
+    #[test] fn privacy_policy_is_the_same_everywhere() {
+        let (ui, md) = (include_str!("../../ui/hub.js"), include_str!("../../PRIVACY.md"));
+        let block = &ui[ui.find("const POLICY = [").unwrap()..]; let block = &block[..block.find("\n];").or_else(|| block.find("\r\n];")).unwrap()];
+        let lines: Vec<&str> = block.split('\'').skip(1).step_by(2).collect();
+        assert!(lines.len() > 12); for l in lines { assert!(md.contains(l), "not in PRIVACY.md: {l}"); }
+    }
     #[test] fn backup_round_trip_and_speakers() {
         let d = |n: &str| std::env::temp_dir().join(format!("{n}-{}", new_id()));
         let (da, db) = (d("a"), d("b"));

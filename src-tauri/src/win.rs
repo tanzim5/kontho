@@ -469,6 +469,12 @@ pub const BROWSERS: [&str; 8] = ["chrome.exe", "msedge.exe", "firefox.exe", "bra
 pub fn minimise(hwnd: isize) { if dry().is_none() { unsafe { let _ = ShowWindow(HWND(hwnd as _), SW_MINIMIZE); } } }
 pub fn cursor() -> (i32, i32) { let mut p = POINT::default(); unsafe { let _ = GetCursorPos(&mut p); } (p.x, p.y) }
 
+/// Hands a web address to the default browser. Only ever called with the fixed addresses in `open_link`.
+pub fn open_url(url: &str) -> Res<()> {
+    use windows::core::{w, HSTRING, PCWSTR};
+    let r = unsafe { windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL) };
+    if r.0 as isize > 32 { Ok(()) } else { Err("Windows couldn’t open the browser.".into()) }
+}
 pub fn open_at_login(on: bool) -> Res<()> {
     use windows::Win32::System::Registry::*;
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");

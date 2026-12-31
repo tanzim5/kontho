@@ -1,4 +1,6 @@
 import { wave } from './wave.js';
+import { light } from './light.js';
+import { dress, isColor, onDark, PILLS, THEMES } from './color.js';
 import { h, icon, nice, ago, bytes } from './dom.js';
 const { core: { invoke }, event: { listen }, window: { getCurrentWindow } } = window.__TAURI__;
 const win = getCurrentWindow();
@@ -14,7 +16,7 @@ const span = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2
 const debounce = (f, ms) => { let t; const d = (...a) => { clearTimeout(t); t = setTimeout(() => { t = 0; f(...a); }, ms); }; return d; };
 let S, page = 'home', main;
 const langName = c => S.langs.find(l => l.code === c)?.name ?? c;
-const theme = () => { const t = S.settings.theme; document.documentElement.dataset.theme = t === 'system' ? (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light') : t; };
+const theme = () => dress(S.settings);
 matchMedia('(prefers-color-scheme:dark)').onchange = () => S && theme();
 const load = async () => { S = await invoke('get_state'); S.langs.sort((a, b) => a.name.localeCompare(b.name)); theme(); };
 const save = async patch => { try { await call('save_settings', { settings: { ...S.settings, ...patch } }); } finally { await load(); } };
@@ -255,16 +257,48 @@ async function focus(root) {
     h('h2', {}, 'Blocked websites'), h('p.soft.small', {}, 'A word from the page’s title. Kontho looks at the title of the open browser tab, so it minimises the whole browser window.'), tags('focusSites', 'e.g. YouTube'));
   root.refresh = async w => { if (w === 'focus') { await load(); if (main.current === root) go('focus'); } };
 }
-const SECTIONS = [['general', 'General'], ['shortcuts', 'Shortcuts'], ['dictation', 'Dictation'], ['model', 'AI writer'], ['clipboard', 'Clipboard'], ['meetings', 'Meetings'], ['data', 'Privacy and data']];
+/** A row of colours to choose from. `own`: also offer any colour at all. */
+function swatches(label, list, now, set, own) {
+  const el = h('div.swatches', { role: 'group', 'aria-label': label }), mark = v => [...el.children].forEach(x => x.setAttribute('aria-pressed', x.dataset.v === v));
+  for (const [v, name, c] of list) el.append(h('button.swatch', { title: name, 'aria-label': name, style: `--c:${c}`, 'data-v': v, onclick: quiet(async () => { await set(v); mark(v); }) }));
+  if (own) { const i = h('input', { type: 'color', value: isColor(now) ? now : '#2f6bff', 'aria-label': 'Any colour' }), o = h('label.swatch.any', { title: 'Any colour' }, i); i.onchange = quiet(async () => { o.dataset.v = i.value; await set(i.value); mark(i.value); }); if (now && !list.some(x => x[0] === now)) { o.dataset.v = now; o.style.setProperty('--c', now); } i.oninput = () => o.style.setProperty('--c', i.value); el.append(o); }
+  mark(now); return el;
+}
+// Two looks for the voice bar, each shown alive with a pretend voice.
+function looks() {
+  const el = h('div.looks', { role: 'group', 'aria-label': 'Look of the voice bar' }), made = [];
+  for (const [k, t, d] of [['wave', 'Wave', 'Bars that follow your voice'], ['glow', 'Glow', 'Liquid light that swells as you speak']]) {
+    const pill = h('span.pill'), o = h('button.look', { 'aria-pressed': S.settings.barLook === k, onclick: quiet(async () => { await save({ barLook: k }); for (const x of el.children) x.setAttribute('aria-pressed', x === o); }) }, h('span.stage', {}, pill), h('b', {}, t), h('small', {}, d));
+    if (k === 'wave') made.push(wave(pill, { bars: 23, width: 118, height: 28 }));
+    else { const c = h('canvas'); pill.parentNode.replaceChildren(c); let l = null; try { l = light(c, () => ({ x: (c.clientWidth - 176) / 2, y: (c.clientHeight - 38) / 2, w: 176, h: 38 })); } catch (e) { console.error(e); } if (!l) continue; made.push(l); }
+    el.append(o);
+  }
+  made.forEach(m => m.set('listen'));
+  const dye = () => { const c = isColor(S.settings.barColor) ? S.settings.barColor : ''; el.style.setProperty('--pc', onDark(c || (THEMES[S.settings.accent] ?? THEMES.ocean)[1])); made.forEach(m => m.color?.(c)); };
+  dye(); el.dye = dye;
+  let i = 0; const talk = setInterval(() => { if (i > 5 && !el.isConnected) { clearInterval(talk); made.forEach(m => m.stop ? m.stop() : m.set('rest')); return; } if (document.hidden) return; i++; const x = i * .04, on = x % 4.2 < 2.9; made.forEach(m => m.level(on ? .004 + .085 * Math.max(0, Math.sin(x * 8.3)) * (.55 + .45 * Math.sin(x * 2.1)) : .0006)); }, 40);
+  return el;
+}
+const SECTIONS = [['general', 'General'], ['shortcuts', 'Shortcuts'], ['dictation', 'Dictation'], ['model', 'AI writer'], ['clipboard', 'Clipboard'], ['meetings', 'Meetings'], ['data', 'Privacy and data'], ['about', 'About']];
+// The same words as PRIVACY.md. A test keeps the two alike.
+const POLICY = [
+  ['The short version', 'Kontho runs on your computer. What you say, type and copy is never sent to me or to anyone else. There is no account, no server, no advertising, no analytics and no tracking.'],
+  ['What stays on your PC', 'Kontho keeps your transcripts (with the name of the app you were in), dictionary, snippets, notes, clipboard history and meeting notes in one folder on this computer, so that you can find them again. You choose for how long, and you can delete them, in Settings.', 'Sound recordings and copied pictures are not kept unless you turn that on. Passwords that a password manager marks as private are never kept.', 'A small log file notes what started, stopped or failed. It never contains your words, and it goes nowhere by itself.'],
+  ['When Kontho uses the internet', 'Only when you ask it to: when you download an extra language, the AI writer or the speaker model (from Hugging Face), or when you add the web address of a calendar, which is then read again from time to time. As with any download, that site sees your internet address. Your words are never part of it.', 'Kontho does not look for updates by itself. The links on this page open in your browser.'],
+  ['Microphone, keyboard and screen', 'The microphone is on only while you dictate or record a meeting. Kontho watches the keyboard only for its own shortcuts, and does not record what you type. To fit your words into a sentence, it looks at the text around the cursor and forgets it right away. If you then correct a name, Kontho adds that name to your dictionary; you can turn this off.', 'To offer meeting notes, it checks which app is using the microphone. In Focus, it reads the title of the window in front. Pictures of shared slides are taken only if you turn that on.', 'Meeting notes record other people too. Please tell them.'],
+  ['Removing everything', 'Delete transcripts in Settings, or uninstall Kontho and choose to delete its data.'],
+  ['Changes and questions', 'If this policy changes, the new version comes with the app and is on GitHub, where every change can be seen. Questions: @tanzim31 on X.'],
+];
 async function settings(root, sec = 'general') {
   const s = S.settings, sw = (k, t, d) => h('label.set', {}, h('div', {}, t, d && h('small', {}, d)), h('input.sw', { type: 'checkbox', role: 'switch', checked: s[k], onchange: quiet(async e => { try { await save({ [k]: e.target.checked }); } catch { e.target.checked = !e.target.checked; } }) }));
   const pick = (k, t, d, o, num) => h('label.set', {}, h('div', {}, t, d && h('small', {}, d)), h('select', { onchange: quiet(e => save({ [k]: num ? +e.target.value : e.target.value || null })) }, ...o.map(([v, n]) => h('option', { value: v, selected: (s[k] ?? '') === v }, n))));
   root.append(h('h1', {}, 'Settings'), h('div.tabs', { role: 'tablist' }, ...SECTIONS.map(([k, t]) => h('button', { role: 'tab', 'aria-selected': k === sec, onclick: () => go('settings', k) }, t))));
   await ({
     general() {
+      const look = looks();
       const chosen = [...s.languages], dl = downloader(), size = h('span.soft.small.grow'), ap = btn('Save languages', quiet(async () => { ap.disabled = true; try { await dl.run(chosen); await save({ languages: chosen }); toast('Languages saved'); if (main.current === root) go('settings', 'general'); } finally { ap.disabled = !chosen.length; upd(); } }), '.pri');
       const upd = () => { ap.disabled = !chosen.length; ap.textContent = toGet(chosen) ? `Download ${bytes(toGet(chosen))} and save` : 'Save languages'; size.textContent = !chosen.length ? 'Choose at least one.' : chosen.length > 1 ? 'Kontho detects which of these you’re speaking. Fewer means fewer mix-ups.' : 'One language is fastest and most accurate.'; };
-      root.append(h('h2', {}, 'Languages'), languagePicker(chosen, upd), h('div.row', { style: 'margin:12px 0' }, size, ap), dl.el, h('h2', {}, 'App'), pick('mic', 'Microphone', null, [['', 'Windows default'], ...S.mics.map(m => [m, m])]), sw('showBar', 'Show the voice bar', 'The small pill at the bottom of the screen'), sw('openAtLogin', 'Open when Windows starts'), pick('theme', 'Appearance', null, [['system', 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']]), h('p.soft.small', { style: 'margin-top:26px' }, `Kontho ${S.version}`)); upd();
+      root.append(h('h2', {}, 'Languages'), languagePicker(chosen, upd), h('div.row', { style: 'margin:12px 0' }, size, ap), dl.el, h('h2', {}, 'App'), pick('mic', 'Microphone', null, [['', 'Windows default'], ...S.mics.map(m => [m, m])]), sw('showBar', 'Show the voice bar', 'The small pill you see while you speak'), pick('barPlace', 'Where it sits', null, [['bottom', 'Bottom'], ['left', 'Left side'], ['right', 'Right side']]), look, h('div.set', {}, h('div', {}, 'Colour of the voice bar'), swatches('Colour of the voice bar', PILLS.map(([v, n]) => [v, n, v || 'linear-gradient(135deg,#8ff0ff,#2f6bff)']), s.barColor, async v => { await save({ barColor: v }); look.dye(); }, true)), sw('openAtLogin', 'Open when Windows starts'), pick('theme', 'Appearance', null, [['system', 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']]), h('div.set', {}, h('div', {}, 'Theme'), swatches('Theme', Object.entries(THEMES).map(([k, [n, c]]) => [k, n, c]), s.accent, async v => { await save({ accent: v }); look.dye(); }))); upd();
     },
     shortcuts() {
       root.append(h('p.soft.small', { style: 'margin-top:20px' }, 'Click one, then press the keys you want. Esc clears it.'), S.rival ? h('p', {}, `${S.rival} is running too and uses the same shortcuts. Quit one of the two, or both will type.`) : '');
@@ -310,6 +344,12 @@ async function settings(root, sec = 'general') {
       const draw = () => list.replaceChildren(...S.settings.calendars.map(c => { const b = btn('Remove', quiet(async () => { await save({ calendars: S.settings.calendars.filter(x => x !== c) }); draw(); })); let n = c; try { n = c.includes('://') ? new URL(c).host : c.split(/[\\/]/).pop(); } catch {} return h('div.set', {}, h('div', {}, n), b); })); draw();
       root.append(h('h2', {}, 'Calendars'), h('p.soft.small', {}, 'In Google Calendar: Settings, your calendar, “Secret address in iCal format”. In Outlook: Settings, Calendar, Shared calendars, Publish, ICS link. Kontho only reads it.'), list, h('form', { style: 'margin-top:12px', onsubmit: quiet(async e => { e.preventDefault(); const v = src.value.trim(); if (!v) return; const b = e.target.querySelector('button'); b.disabled = true; try { await call('check_calendar', { source: v }); await save({ calendars: [...new Set([...S.settings.calendars, v])] }); src.value = ''; draw(); toast('Calendar added'); } finally { b.disabled = false; } }) }, h('div.row', {}, src, h('button.btn.pri', {}, 'Add'))));
     },
+    about() {
+      const link = (what, t) => h('button.link', { onclick: quiet(() => call('open_link', { what })) }, t);
+      root.append(h('div.about', {}, h('img', { src: 'icon.svg', alt: '', width: 84, height: 84 }), h('div', {}, h('h2', {}, 'Kontho'), h('p.soft', {}, `Version ${S.version}. Speak, and it’s typed. All on your own PC.`), h('p', {}, 'Made by Tanzim · ', link('x', '@tanzim31 on X')))),
+        h('div.row', { style: 'gap:18px;flex-wrap:wrap;margin:2px 0 8px' }, link('releases', 'New versions'), link('code', 'Source code'), link('issues', 'Report a problem'), link('license', 'Licence (Apache 2.0)'), link('notices', 'Open-source credits')),
+        h('h2', {}, 'Privacy policy'), h('div.policy', {}, ...POLICY.flatMap(([t, ...p]) => [h('h3', {}, t), ...p.map(x => h('p', {}, x))])));
+    },
     data() {
       const wipe = btn('Delete all transcripts', () => sure(wipe, 'Delete everything, for good?', quiet(async () => { const n = await call('clear_history'); toast(`Deleted ${n} transcript${n === 1 ? '' : 's'}`); })));
       const file = h('input', { type: 'file', accept: '.json', hidden: true, onchange: quiet(async () => { const f = file.files[0]; if (!f) return; let data; try { data = JSON.parse(await f.text()); } catch { return toast('That file isn’t a Kontho backup.'); } finally { file.value = ''; } const n = await call('import_data', { data }); toast(`Added ${n} item${n === 1 ? '' : 's'}`); }) });
@@ -339,8 +379,7 @@ if (location.hash === '#notepad') {
   const n = (await invoke('notes'))[0]; document.body.append(titlebar(h('b', {}, 'Scratchpad')), editor(n), toastEl);
 } else {
   await load(); main = h('main');
-  const bw = document.createElementNS('http://www.w3.org/2000/svg', 'svg'); bw.setAttribute('viewBox', '0 0 26 24'); bw.setAttribute('width', 26); bw.setAttribute('height', 24);
-  const lines = document.createElementNS(bw.namespaceURI, 'path'); lines.setAttribute('d', 'M3 10v4M8 7v10M13 3v18M18 8v8M23 10.500v3'); for (const [k, v] of [['stroke', 'currentColor'], ['stroke-width', 3], ['stroke-linecap', 'round']]) lines.setAttribute(k, v); bw.append(lines);
+  const bw = h('img', { src: 'icon.svg', alt: '' });
   const b = (p, t, i) => h('button', { 'data-p': p, onclick: () => go(p) }, icon(i), t);
   const rec = () => { const n = document.querySelector('nav [data-p=meetings]'); n.querySelector('.dot')?.remove(); if (S.meeting) n.append(h('span.dot')); };
   document.body.append(titlebar(), h('nav', {}, h('div.brand', {}, bw, 'Kontho'), b('home', 'Home', 'home'), b('insights', 'Insights', 'chart'), b('dictionary', 'Dictionary', 'book'), b('snippets', 'Snippets', 'bolt'), b('style', 'Style', 'pen'), b('clipboard', 'Clipboard', 'clip'), b('scratchpad', 'Scratchpad', 'note'), b('meetings', 'Meetings', 'mic'), b('focus', 'Focus', 'moon'), h('div.sp'), b('settings', 'Settings', 'gear')), main, toastEl);

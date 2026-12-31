@@ -3,9 +3,13 @@
 @font-face{font-family:"EB Garamond";src:url(fonts/eb-garamond-latin-wght-italic.woff2);font-weight:400 800;font-style:italic}
 @font-face{font-family:Figtree;src:url(fonts/figtree-latin-wght-normal.woff2);font-weight:300 900}
 @font-face{font-family:Figtree;src:url(fonts/figtree-latin-ext-wght-normal.woff2);font-weight:300 900;unicode-range:U+100-2FF,U+1E00-1EFF,U+20A0-20CF}
-:root{--bg:#f3efe6;--panel:#fffdf8;--raise:#faf6ed;--ink:#1f1c17;--soft:#6b6458;--line:#e5ddcd;--accent:#c4593a;--accent-ink:#a5452a;--tint:#f7e6dc;--good:#3f7a4f;--on:#fffdf8;
- --serif:"EB Garamond",Georgia,"Nirmala UI",serif;--sans:Figtree,"Segoe UI","Nirmala UI",sans-serif;--ease:cubic-bezier(.2,.9,.25,1);color-scheme:light}
-:root[data-theme=dark]{--bg:#171512;--panel:#211e1a;--raise:#2a2621;--ink:#f3ede1;--soft:#aca393;--line:#38332b;--accent:#e0805c;--accent-ink:#f0a184;--tint:#3a261d;--good:#7dbb8c;--on:#1b1815;color-scheme:dark}
+:root{--hue:262;--tone:1;--bg:oklch(.96 calc(.008*var(--tone)) var(--hue));--panel:oklch(.994 calc(.002*var(--tone)) var(--hue));--raise:oklch(.975 calc(.006*var(--tone)) var(--hue));--ink:oklch(.22 calc(.02*var(--tone)) var(--hue));--soft:oklch(.5 calc(.022*var(--tone)) var(--hue));--line:oklch(.9 calc(.012*var(--tone)) var(--hue));--accent:oklch(.55 calc(.19*var(--tone)) var(--hue));--accent-ink:oklch(.45 calc(.16*var(--tone)) var(--hue));--tint:oklch(.935 calc(.032*var(--tone)) var(--hue));--good:#3f7a4f;--on:#fff}
+:root[data-theme=dark]{--bg:oklch(.18 calc(.012*var(--tone)) var(--hue));--panel:oklch(.222 calc(.014*var(--tone)) var(--hue));--raise:oklch(.262 calc(.016*var(--tone)) var(--hue));--ink:oklch(.94 calc(.008*var(--tone)) var(--hue));--soft:oklch(.73 calc(.016*var(--tone)) var(--hue));--line:oklch(.33 calc(.018*var(--tone)) var(--hue));--accent:oklch(.7 calc(.15*var(--tone)) var(--hue));--accent-ink:oklch(.81 calc(.1*var(--tone)) var(--hue));--tint:oklch(.29 calc(.05*var(--tone)) var(--hue));--good:#7dbb8c;--on:oklch(.17 .01 var(--hue));color-scheme:dark}
+/* One hue makes a whole theme; "paper" is mixed by hand */
+:root[data-accent=forest]{--hue:158;--tone:.85}:root[data-accent=plum]{--hue:300}:root[data-accent=rose]{--hue:8}:root[data-accent=graphite]{--tone:.06}
+:root[data-accent=paper]{--bg:#f3efe6;--panel:#fffdf8;--raise:#faf6ed;--ink:#1f1c17;--soft:#6b6458;--line:#e5ddcd;--accent:#c4593a;--accent-ink:#a5452a;--tint:#f7e6dc;--good:#3f7a4f;--on:#fffdf8}
+:root{--serif:"EB Garamond",Georgia,"Nirmala UI",serif;--sans:Figtree,"Segoe UI","Nirmala UI",sans-serif;--ease:cubic-bezier(.2,.9,.25,1);color-scheme:light}
+:root[data-accent=paper][data-theme=dark]{--bg:#171512;--panel:#211e1a;--raise:#2a2621;--ink:#f3ede1;--soft:#aca393;--line:#38332b;--accent:#e0805c;--accent-ink:#f0a184;--tint:#3a261d;--good:#7dbb8c;--on:#1b1815;color-scheme:dark}
 *{box-sizing:border-box}
 html,body{margin:0;height:100%;font:400 14px/1.5 var(--sans);color:var(--ink);-webkit-font-smoothing:antialiased;overflow:hidden;cursor:default;user-select:none}
 button,input,textarea,select{font:inherit;color:inherit}

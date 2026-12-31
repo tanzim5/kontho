@@ -1,24 +1,24 @@
 <!doctype html><html lang="en"><meta charset="utf-8"><title>Kontho bar</title><link rel="stylesheet" href="base.css">
 <style>
-html,body{background:transparent!important}
+html,body{background:transparent!important}:root{--pc:#9db9ff}
 body{display:flex;flex-direction:column;align-items:center;justify-content:flex-end;padding-bottom:10px}
-#say{max-width:500px;max-height:96px;margin-bottom:9px;padding:9px 15px;border-radius:16px;background:#1f1c17f2;color:#f6f1e6;font-size:13.5px;line-height:1.45;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;
+#say{max-width:500px;max-height:96px;margin-bottom:9px;padding:9px 15px;border-radius:16px;background:#1a1b20f2;color:#f4f5f8;font-size:13.5px;line-height:1.45;display:flex;flex-direction:column;justify-content:flex-end;overflow:hidden;
  opacity:0;transform:translateY(8px) scale(.98);transition:opacity .2s,transform .32s var(--ease);box-shadow:0 6px 20px #0004}
 #say.on{opacity:1;transform:none}
-#pill{height:var(--h,14px);width:var(--w,58px);border-radius:99px;background:#1f1c17;color:#f0a184;display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;
+#pill{height:var(--h,14px);width:var(--w,58px);border-radius:99px;background:#1a1b20;color:var(--pc);display:flex;align-items:center;justify-content:center;position:relative;overflow:hidden;
  border:1px solid #ffffff2e;box-shadow:0 3px 12px #0003;transition:width .42s cubic-bezier(.25,1.25,.4,1),height .42s cubic-bezier(.25,1.25,.4,1),background .3s,color .3s,opacity .3s}
 body[data-s=idle] #pill{border-color:#ffffff8c;box-shadow:0 0 0 1px #0000004d,0 3px 12px #0004}body[data-s=idle].hover #pill{--w:212px;--h:36px;border-color:#ffffff2e}
-#rest{position:absolute;width:26px;height:3px;border-radius:9px;background:#f0a184;opacity:0;transition:opacity .2s}body[data-s=idle]:not(.hover) #rest{opacity:1}
+#rest{position:absolute;width:26px;height:3px;border-radius:9px;background:var(--pc);opacity:0;transition:opacity .2s}body[data-s=idle]:not(.hover) #rest{opacity:1}
 body[data-s=listening] #pill{--w:176px;--h:44px}body[data-s=listening][data-m=handsFree] #pill{--w:236px}
-body[data-s=listening][data-m=command] #pill{background:#a5452a;color:#fff3ea}
+body[data-s=listening][data-m=command] #pill{background:#5b3fc4;color:#f3efff}
 body[data-s=thinking] #pill{--w:120px;--h:36px}body[data-s=done] #pill{--w:64px;--h:36px;color:#8fd0a0}
 body[data-s=error] #pill{--w:46px;--h:14px;background:#7c2a1c}
 #w{position:absolute;display:flex;transition:opacity .2s}
 body[data-s=idle] #w,body[data-s=error] #w{opacity:0}
-#hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:7px;color:#f6f1e6;font-size:12.5px;white-space:nowrap;opacity:0;transition:opacity .16s;pointer-events:none}
+#hint{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;gap:7px;color:#f4f5f8;font-size:12.5px;white-space:nowrap;opacity:0;transition:opacity .16s;pointer-events:none}
 body[data-s=idle].hover #hint{opacity:1;transition-delay:.12s}
 button{position:absolute;top:50%;width:30px;height:30px;margin-top:-15px;border:0;border-radius:50%;display:grid;place-items:center;opacity:0;pointer-events:none;transition:opacity .2s,background .15s,scale .15s;cursor:pointer}
-button:active{scale:.9}#x{left:6px;background:#ffffff1c;color:#f6f1e6}#x:hover{background:#ffffff33}#ok{right:6px;background:#f0a184;color:#1f1c17}#ok:hover{background:#ffc0a6}
+button:active{scale:.9}#x{left:6px;background:#ffffff1c;color:#f4f5f8}#x:hover{background:#ffffff33}#ok{right:6px;background:var(--pc);color:#1a1b20}#ok:hover{background:color-mix(in oklch,var(--pc),#fff 35%)}
 body[data-s=listening][data-m=handsFree] button{opacity:1;pointer-events:auto}
 #go{inset:0;width:100%;height:100%;margin:0;border-radius:99px;opacity:0;pointer-events:auto}body:not([data-s=idle]) #go{display:none}
 #rec{position:absolute;right:calc(50% - 41px);bottom:11px;width:8px;height:8px;border-radius:50%;background:#e0573a;opacity:0;scale:0;transition:.3s}
@@ -26,9 +26,21 @@ body.meeting #rec{opacity:1;scale:1;animation:p 2s infinite}@keyframes p{50%{opa
 kbd{font:600 11px var(--sans);background:#ffffff24;border-radius:5px;padding:2px 6px}
 body[data-s=ask] #pill{--w:252px;--h:40px}body[data-s=ask] #w{opacity:0}
 #ask{position:absolute;inset:4px;display:none;gap:5px}body[data-s=ask] #ask{display:flex}
-#ask button{position:static;margin:0;height:auto;opacity:1;pointer-events:auto;border-radius:99px;font:600 13px var(--sans);width:auto;flex:1;background:#ffffff1c;color:#f6f1e6;white-space:nowrap}#ask button:hover{background:#ffffff33}#ask #yes{background:#f0a184;color:#1f1c17;flex:1.4}#ask #yes:hover{background:#ffc0a6}
+#ask button{position:static;margin:0;height:auto;opacity:1;pointer-events:auto;border-radius:99px;font:600 13px var(--sans);width:auto;flex:1;background:#ffffff1c;color:#f4f5f8;white-space:nowrap}#ask button:hover{background:#ffffff33}#ask #yes{background:var(--pc);color:#1a1b20;flex:1.4}#ask #yes:hover{background:color-mix(in oklch,var(--pc),#fff 35%)}
+/* The "Glow" look: the pill itself is drawn by light.js */
+#light{position:fixed;inset:0;width:100%;height:100%;pointer-events:none;display:none}
+body.glow #light{display:block}body.glow{padding-bottom:20px}
+body.glow #pill,body.glow[data-s] #pill{background:none;border-color:transparent;box-shadow:none}
+body.glow[data-s=listening] #pill{--w:204px}body.glow[data-s=listening][data-m=handsFree] #pill{--w:244px}body.glow[data-s=thinking] #pill{--w:150px}
+body.glow[data-s=idle]:not(.hover) #pill{border-color:#ffffff66}
+body.glow #w rect,body.glow #rest{display:none}body.glow #rec{bottom:23px}
+body.glow #say{background:#1b1d23f2;color:#eef2fb}
+body.glow #x{background:#0a0c1466;color:#fff}body.glow #x:hover{background:#0a0c14a6}body.glow #ok{background:#f6f9ff;color:#1a1b20}body.glow #ok:hover{background:#fff}
+body.glow #ask button{background:#0a0c1480;color:#fff}body.glow #ask button:hover{background:#0a0c14b3}body.glow #ask #yes{background:#f6f9ff;color:#1a1b20}body.glow #ask #yes:hover{background:#fff}
+/* At a side of the screen */
+body.left{align-items:flex-start;padding-left:14px}body.right{align-items:flex-end;padding-right:14px}body.left #rec{left:33px;right:auto}body.right #rec{right:33px}
 </style>
-<body data-s="idle"><div id="say" role="status"><span></span></div>
+<body data-s="idle"><canvas id="light" aria-hidden="true"></canvas><div id="say" role="status"><span></span></div>
 <div id="pill"><div id="w"></div><div id="rest"></div><div id="hint"></div>
 <div id="ask"><button id="no">Not now</button><button id="yes"></button></div>
 <button id="go" aria-label="Start dictation"></button>

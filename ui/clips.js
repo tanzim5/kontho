@@ -1,12 +1,13 @@
 // Clipboard history popup: opens at the mouse, type to search, Enter pastes. Everything can be done from the keyboard.
 import { h, icon, nice, ago, bytes } from './dom.js';
+import { dress } from './color.js';
 const { core: { invoke }, event: { listen } } = window.__TAURI__;
 const KINDS = [['all', 'All'], ['text', 'Text'], ['link', 'Links'], ['image', 'Pictures'], ['files', 'Files'], ['pinned', 'Pinned']];
 let S, kind = 'all', group = '', rows = [], at = 0, picked = [], full = false, run = 0;
 const find = h('input', { type: 'text', placeholder: 'Search what you copied', 'aria-label': 'Search clipboard history', spellcheck: false, role: 'combobox', 'aria-controls': 'list', 'aria-expanded': 'true' });
 const tabs = h('div.tabs', { role: 'tablist' }), list = h('div', { id: 'list', role: 'listbox', 'aria-multiselectable': 'true' }), foot = h('footer');
 document.body.append(h('div.find', {}, icon('search'), find), tabs, list, foot);
-const theme = () => { const t = S.settings.theme; document.documentElement.dataset.theme = t === 'system' ? (matchMedia('(prefers-color-scheme:dark)').matches ? 'dark' : 'light') : t; };
+const theme = () => dress(S.settings);
 const hint = msg => foot.replaceChildren(...(msg ? [h('span.msg', {}, msg)] : picked.length > 1 ? [h('span', {}, h('kbd', {}, 'Enter'), `Paste ${picked.length} together`), h('span', {}, h('kbd', {}, 'Esc'), 'Undo selection')] : [h('span', {}, h('kbd', {}, 'Enter'), 'Paste'), h('span', {}, h('kbd', {}, 'Shift Enter'), 'Plain'), h('span', {}, h('kbd', {}, 'Ctrl 1–9'), 'Quick'), h('span', {}, h('kbd', {}, 'Tab'), 'Actions')]));
 const go = async (c, a) => { try { return await invoke(c, a); } catch (e) { hint(String(e)); throw e; } };
 
