@@ -15,11 +15,11 @@ Windows 10 or 11, 64-bit · no account · no server · open source
 
 <br>
 
-<img src="docs/wave.webp" width="720" alt="The voice bar: thin waves in flowing colours follow your voice while the words appear above it">
+<img src="docs/wave.webp" width="720" alt="The voice bar: a thin line of dots rises with your voice in flowing colours while the words appear above it">
 
 </div>
 
-Hold **Ctrl + Win**, speak, let go. The words land where your cursor is. The waves move with your voice, and the words show up while you are still talking.
+Hold **Ctrl + Win**, speak, let go. The words land where your cursor is. The line rises with your voice, and the words show up while you are still talking.
 
 <br>
 
@@ -54,6 +54,10 @@ Rewriting, summaries and questions use the optional [AI writer](#the-ai-writer).
 
 <div align="center">
 <img src="docs/home.png" width="820" alt="The main window with things that were said">
+
+<img src="docs/clipboard.png" width="405" alt="Clipboard history in the dark theme"> <img src="docs/insights.png" width="405" alt="Insights: words per day, and where you dictate">
+
+<img src="docs/meeting.png" width="820" alt="A meeting: summary, and who said what">
 </div>
 
 ## Private by design
