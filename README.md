@@ -7,7 +7,7 @@
 **Speak, and it's typed. In any app, on your own PC.**
 
 Free voice dictation for Windows, running on Telegram's [TinyASR](https://huggingface.co/TelegramMessenger/TinyASR).<br>
-English and Bengali (বাংলা) work right after installing. More languages are one click away.
+English and Bengali (বাংলা) work right after installing. More languages are one click away. Change language while you speak, and each sentence is written in its own.
 
 ### [Download for Windows](https://github.com/tanzim5/kontho/releases/latest)
 
@@ -27,7 +27,7 @@ Hold **Ctrl + Win**, speak, let go. The words land where your cursor is. The lin
 
 ## Make it yours
 
-Two looks, **Wave** and **Glow**. Any colour, or a soft gradient of two or three that flows as you speak.<br>
+Two looks, **Wave** and **Glow**. The wave rises and falls in place, or travels to the left if you like that better. Any colour, or a soft gradient of two or three that flows as you speak.<br>
 Pick one, mix your own, or press *Surprise me*.
 
 <img src="docs/glow.webp" width="720" alt="Wave and Glow in one colour and in gradients">
@@ -46,7 +46,7 @@ Pick one, mix your own, or press *Surprise me*.
 | **The right tone** | Formal, casual, very casual or excited, chosen by the app you are in. |
 | **Voice commands** | Select text, hold Ctrl+Alt+Win and say what to do with it. |
 | **Your own rewrites** | Write an instruction, give it a shortcut, use it on selected text anywhere. |
-| **Meeting notes** | Records both sides of a call, tells speakers apart, works with your calendar. Search every meeting, or ask a question about them. |
+| **Meeting notes** | Records both sides of a call, tells speakers apart, works with your calendar. Search every meeting, or ask a question about them. Already have a recording? Drop the video or sound file in, and Kontho writes down who said what. |
 | **Clipboard history** | Everything you copied, searchable, with pins and groups. |
 | **And also** | Scratchpad, history with search, your statistics, focus time, spoken file names in VS Code and Cursor. |
 
@@ -102,7 +102,7 @@ Kontho is not signed with a paid Apple certificate, so the first time macOS refu
 | Alt+Win+M | Start or stop meeting notes |
 | Alt+Win+V | Clipboard history |
 
-All of them can be changed in Settings. Drag the voice bar to move it to another edge of the screen, or right-click it to hide it for an hour.
+All of them can be changed in Settings. Drag the voice bar wherever you like, or right-click it to hide it for an hour. It stays out of sight while a film or a game fills the screen.
 
 On a Mac they are:
 

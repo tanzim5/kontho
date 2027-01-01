@@ -10,6 +10,7 @@ mod fetch;
 mod field;
 mod ide;
 mod llm;
+mod media;
 mod ramble;
 mod slides;
 mod store;
@@ -24,11 +25,19 @@ mod mac_sound;
 
 /// A short diary for finding out what went wrong: when things started, stopped or failed. Never what was said or typed.
 static LOG: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+/// A thread of its own writes it: a disk that is busy for seconds (a backup, a virus scan) must not hold up the words.
 pub fn log(t: &str) {
     use std::io::Write;
-    let Some(p) = LOG.get() else { return };
-    if std::fs::metadata(p).is_ok_and(|m| m.len() > 400_000) { let _ = std::fs::rename(p, p.with_extension("old.log")); }
-    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) { let _ = writeln!(f, "{} {t}", chrono::Local::now().format("%m-%d %H:%M:%S%.3f")); }
+    static TO: std::sync::LazyLock<std::sync::mpsc::Sender<String>> = std::sync::LazyLock::new(|| {
+        let (tx, rx) = std::sync::mpsc::channel::<String>();
+        std::thread::spawn(move || for line in rx {
+            let Some(p) = LOG.get() else { continue };
+            if std::fs::metadata(p).is_ok_and(|m| m.len() > 400_000) { let _ = std::fs::rename(p, p.with_extension("old.log")); }
+            if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(p) { let _ = writeln!(f, "{line}"); }
+        });
+        tx
+    });
+    if LOG.get().is_some() { let _ = TO.send(format!("{} {t}", chrono::Local::now().format("%m-%d %H:%M:%S%.3f"))); }
 }
 
 pub fn run() {

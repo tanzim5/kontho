@@ -10,6 +10,8 @@ pub struct Rule { pub id: String, pub from: String, pub to: String }
 pub struct Opts<'a> {
     pub lang: &'a str, pub cleanup: &'a str, pub style: &'a str, pub press_enter: bool,
     pub words: &'a [Rule], pub snippets: &'a [Rule],
+    /// what was said in which language, when it was more than one
+    pub parts: &'a [(String, String)],
 }
 #[derive(Default, Debug, PartialEq)]
 pub struct Out { pub text: String, pub enter: bool, pub fixes: i64, pub used_words: Vec<String>, pub used_snippets: Vec<String> }
@@ -36,19 +38,11 @@ fn tidy(s: &str) -> String {
 pub fn process(raw: &str, o: &Opts) -> Out {
     let mut out = Out::default();
     let en = o.lang == "en";
-    let mut t = raw.trim().to_string();
-
-    if o.press_enter && en {
-        if let Some(m) = re!(r"(?i)[\s,.]*\bpress enter[.!]?\s*$").find(&t) { t.truncate(m.start()); if !t.is_empty() && !t.ends_with(['.', '!', '?']) { t.push('.') } out.enter = true; }
-    }
-    if en && matches!(o.cleanup, "medium" | "high") {
-        // Names and phrases the user taught Kontho are never rambling.
-        const LAYOUT: [&str; 9] = ["new", "line", "newline", "paragraph", "scratch", "strike", "question", "exclamation", "mark"]; // spoken layout comes later
-        let own: std::collections::HashSet<String> = o.words.iter().flat_map(|w| [&w.from, &w.to]).chain(o.snippets.iter().map(|s| &s.from)).flat_map(|x| x.split_whitespace().map(|w| w.to_lowercase())).collect();
-        let r = crate::ramble::clean(&t, &|w| own.contains(w) || LAYOUT.contains(&w));
-        if r != t { out.fixes += 1; t = r; }
-    }
-    if o.cleanup != "none" { t = if en { clean_english(&t, &mut out.fixes) } else { clean_other(&t, o.lang, &mut out.fixes) }; }
+    // Every language has its own sounds of hesitation and its own spoken commands.
+    let mut t = if o.parts.len() < 2 { clean(raw, o.lang, o, &mut out) } else {
+        let v: Vec<String> = o.parts.iter().map(|(l, t)| { out.enter = false; clean(t, l, o, &mut out) }).filter(|t| !t.is_empty()).collect();
+        v.into_iter().reduce(|a, b| if a.ends_with('\n') || b.starts_with('\n') { a + &b } else { a + " " + &b }).unwrap_or_default()
+    };
 
     // The longest phrase goes first: "my address at work" before "my address".
     let long = |v: &[Rule]| { let mut v: Vec<Rule> = v.to_vec(); v.sort_by_key(|r| std::cmp::Reverse(r.from.chars().count())); v };
@@ -72,6 +66,24 @@ pub fn process(raw: &str, o: &Opts) -> Out {
     }
     out.text = style(&t, o.style, en, o.words);
     out
+}
+
+fn clean(raw: &str, lang: &str, o: &Opts, out: &mut Out) -> String {
+    let en = lang == "en";
+    let mut t = raw.trim().to_string();
+
+    if o.press_enter && en {
+        if let Some(m) = re!(r"(?i)[\s,.]*\bpress enter[.!]?\s*$").find(&t) { t.truncate(m.start()); if !t.is_empty() && !t.ends_with(['.', '!', '?']) { t.push('.') } out.enter = true; }
+    }
+    if en && matches!(o.cleanup, "medium" | "high") {
+        // Names and phrases the user taught Kontho are never rambling.
+        const LAYOUT: [&str; 9] = ["new", "line", "newline", "paragraph", "scratch", "strike", "question", "exclamation", "mark"]; // spoken layout comes later
+        let own: std::collections::HashSet<String> = o.words.iter().flat_map(|w| [&w.from, &w.to]).chain(o.snippets.iter().map(|s| &s.from)).flat_map(|x| x.split_whitespace().map(|w| w.to_lowercase())).collect();
+        let r = crate::ramble::clean(&t, &|w| own.contains(w) || LAYOUT.contains(&w));
+        if r != t { out.fixes += 1; t = r; }
+    }
+    if o.cleanup != "none" { t = if en { clean_english(&t, &mut out.fixes) } else { clean_other(&t, lang, &mut out.fixes) }; }
+    t
 }
 
 fn flexible(p: &str) -> String { p.split_whitespace().map(regex::escape).collect::<Vec<_>>().join(r"[\s,]+") }
@@ -320,6 +332,14 @@ mod tests {
         assert_eq!(run("Um homem viu um cão.", Opts { lang: "pt", cleanup: "light", ..Default::default() }), "Um homem viu um cão.");
         assert_eq!(light("The umbrella is hummed about."), "The umbrella is hummed about.");
         assert_eq!(run("Um, yes.", Opts { lang: "en", cleanup: "none", ..Default::default() }), "Um, yes.");
+    }
+    #[test] fn every_language_is_cleaned_by_its_own_rules() {
+        let parts = [("bn".to_string(), "উম তোমার কি খবর?".to_string()), ("en".into(), "Um, how is it going?".into()), ("es".into(), "Ehm, muy bien.".into())];
+        let o = |press_enter, p: &[(String, String)]| process("", &Opts { lang: "bn", cleanup: "light", parts: p, press_enter, ..Default::default() });
+        assert_eq!(o(false, &parts).text, "তোমার কি খবর? How is it going? Muy bien.");
+        let sent = [parts[0].clone(), ("en".to_string(), "See you soon. Press enter.".to_string())];
+        assert_eq!((o(true, &sent).text.as_str(), o(true, &sent).enter), ("তোমার কি খবর? See you soon.", true));
+        assert!(!o(true, &[sent[1].clone(), sent[0].clone()]).enter); // only at the very end
     }
     #[test] fn bengali_and_others() {
         let l = |lang, t: &str| run(t, Opts { lang, cleanup: "light", ..Default::default() });

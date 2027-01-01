@@ -131,9 +131,10 @@ pub fn hears_keys() -> bool {
 fn key(vk: u16, up: bool) -> INPUT {
     INPUT { r#type: INPUT_KEYBOARD, Anonymous: INPUT_0 { ki: KEYBDINPUT { wVk: VIRTUAL_KEY(vk), wScan: 0, dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) }, time: 0, dwExtraInfo: OURS } } }
 }
-fn tap_keys(k: &[u16]) {
+/// False if Windows did not take the keys: a protected program is in front, or a security program forbids it.
+fn tap_keys(k: &[u16]) -> bool {
     let v: Vec<INPUT> = k.iter().map(|k| key(*k, false)).chain(k.iter().rev().map(|k| key(*k, true))).collect();
-    unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32); }
+    unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32) as usize == v.len() }
 }
 /// Wait for the user to let go of the shortcut; a held Win or Alt would turn Ctrl+V into something else.
 fn release_modifiers() {
@@ -147,7 +148,7 @@ fn release_modifiers() {
             unsafe { SendInput(&v, std::mem::size_of::<INPUT>() as i32); }
             return;
         }
-        std::thread::sleep(Duration::from_millis(8));
+        std::thread::sleep(Duration::from_millis(2));
     }
 }
 pub fn press_enter() { if dry().is_some() { println!("[enter]"); return; } tap_keys(&[0x0D]); }
@@ -279,18 +280,18 @@ fn catch_up(h: HWND) -> Duration {
 /// Type text into the focused app through the clipboard, then put back what was on the clipboard.
 /// `typed` runs as soon as the keys are sent, before the wait that protects the clipboard.
 pub fn paste(t: &str, typed: impl FnOnce()) -> Res<()> {
-    if dry().is_some() { println!("[typed] {}", serde_json::json!(t)); typed(); return Ok(()); }
+    if dry().is_some() { if stuck() { return Err("The test says no.".into()) } println!("[typed] {}", serde_json::json!(t)); typed(); return Ok(()); }
     let _one = PASTING.lock();
     release_modifiers();
     let old = save();
     let seq = write(&[(TEXT, utf16(t))], true, true)?;
     let to = unsafe { GetForegroundWindow() };
-    tap_keys(&[0xA2, 0x56]); // Ctrl+V
+    if !tap_keys(&[0xA2, 0x56]) { let _ = write(&old, false, true); return Err("Windows did not take the keys.".into()) } // Ctrl+V
     typed();
     std::thread::sleep(Duration::from_millis(350)); // slow apps read the clipboard late
     let late = catch_up(to);
     if late > Duration::from_millis(50) { crate::log(&format!("paste: the app was busy for {} ms more", late.as_millis())); }
-    if unsafe { GetClipboardSequenceNumber() } == seq { write(&old, false, true)?; } // unless the user copied something meanwhile
+    if unsafe { GetClipboardSequenceNumber() } == seq && write(&old, false, true).is_err() { crate::log("paste: the clipboard could not be put back") } // unless the user copied something meanwhile
     Ok(())
 }
 /// The selected text in the focused app; empty if nothing is selected.
@@ -411,6 +412,31 @@ pub fn open_url(url: &str) -> Res<()> {
     let r = unsafe { windows::Win32::UI::Shell::ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL) };
     if r.0 as isize > 32 { Ok(()) } else { Err("Windows couldn’t open the browser.".into()) }
 }
+/// Lets the user choose a recording. None: changed their mind.
+pub fn choose_file(kinds: &[&str]) -> Res<Option<std::path::PathBuf>> {
+    use windows::Win32::{System::Com::*, UI::Shell::{Common::COMDLG_FILTERSPEC, *}};
+    if dry().is_some() { return Ok(fake_choice()) }
+    let owner = if own_window_in_front() { Some(unsafe { GetForegroundWindow() }.0 as isize) } else { None };
+    let list = HSTRING::from(kinds.iter().map(|k| format!("*.{k}")).collect::<Vec<_>>().join(";"));
+    // Such a window wants a thread of its own kind.
+    std::thread::spawn(move || unsafe {
+        let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+        let f = || -> windows::core::Result<Option<std::path::PathBuf>> {
+            let d: IFileOpenDialog = CoCreateInstance(&FileOpenDialog, None, CLSCTX_INPROC_SERVER)?;
+            d.SetTitle(w!("Choose a recording"))?;
+            d.SetFileTypes(&[COMDLG_FILTERSPEC { pszName: w!("Video and sound"), pszSpec: windows::core::PCWSTR(list.as_ptr()) }, COMDLG_FILTERSPEC { pszName: w!("All files"), pszSpec: w!("*.*") }])?;
+            d.SetOptions(d.GetOptions()? | FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST)?;
+            if d.Show(owner.map(|h| HWND(h as _))).is_err() { return Ok(None) }
+            let p = d.GetResult()?.GetDisplayName(SIGDN_FILESYSPATH)?;
+            let s = String::from_utf16_lossy(p.as_wide());
+            CoTaskMemFree(Some(p.0 as _));
+            Ok(Some(s.into()))
+        };
+        let r = f().map_err(|_| "Windows couldn’t show the file window. Drop the file here instead.".to_string());
+        CoUninitialize();
+        r
+    }).join().map_err(|_| "Windows couldn’t show the file window.".to_string())?
+}
 pub fn open_at_login(on: bool) -> Res<()> {
     use windows::Win32::System::Registry::*;
     let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Run");
@@ -474,7 +500,7 @@ mod tests {
         super::install(std::sync::mpsc::channel().0);
         std::thread::sleep(Duration::from_millis(300));
         let alone = hears("listener alone");
-        let bar = crate::bar::Bar::start(crate::bar::Look { glow: false, color: String::new(), accent: String::new(), place: "bottom".into(), show: false, keys: vec![] }, |_| {}).unwrap();
+        let bar = crate::bar::Bar::start(crate::bar::Look { glow: false, travel: false, color: String::new(), accent: String::new(), place: "bottom".into(), show: false, quiet: false, keys: vec![] }, |_| {}).unwrap();
         std::thread::sleep(Duration::from_millis(500));
         let with = hears("with the bar");
         std::thread::sleep(Duration::from_millis(8500));

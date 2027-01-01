@@ -185,8 +185,8 @@ pub fn less_motion() -> bool { autoreleasepool(|_| NSWorkspace::sharedWorkspace(
 
 // ---- the window
 /// What the main thread and the thread of the bar tell each other
-struct Desk { events: VecDeque<Ev>, bar: Option<Thread>, screens: Vec<Place>, picture: Option<Picture>, looking: bool }
-static DESK: Mutex<Desk> = Mutex::new(Desk { events: VecDeque::new(), bar: None, screens: vec![], picture: None, looking: false });
+struct Desk { events: VecDeque<Ev>, bar: Option<Thread>, screens: Vec<Place>, picture: Option<Picture>, looking: bool, film: bool }
+static DESK: Mutex<Desk> = Mutex::new(Desk { events: VecDeque::new(), bar: None, screens: vec![], picture: None, looking: false, film: false });
 /// A screen: all of it, the part without menu bar and Dock (left, top, right, bottom), and dots per point
 #[derive(Clone, Copy, PartialEq)]
 struct Place { all: [i32; 4], work: [i32; 4], scale: f32 }
@@ -230,8 +230,10 @@ fn look_at_screens(m: MainThreadMarker) {
     let h = high(m);
     let flip = |r: NSRect| [r.origin.x, h - r.origin.y - r.size.height, r.origin.x + r.size.width, h - r.origin.y].map(|v| v.round() as i32);
     let now: Vec<Place> = NSScreen::screens(m).iter().map(|s| Place { all: flip(s.frame()), work: flip(s.visibleFrame()), scale: s.backingScaleFactor() as f32 }).collect();
+    let film = NSApplication::sharedApplication(m).currentSystemPresentationOptions().contains(NSApplicationPresentationOptions::FullScreen);
     let mut d = DESK.lock();
     d.looking = false;
+    d.film = film;
     if d.screens != now { let first = d.screens.is_empty(); d.screens = now; drop(d); if !first { tell(Ev::Moved) } }
 }
 fn make(m: MainThreadMarker) {
@@ -315,6 +317,11 @@ impl Window {
         let far = |s: &Place| ((s.all[0] - at.0).max(at.0 - s.all[2] + 1).max(0), (s.all[1] - at.1).max(at.1 - s.all[3] + 1).max(0));
         let s = d.screens.iter().find(|s| far(s) == (0, 0)).or(if nearest { d.screens.iter().min_by_key(|s| { let (x, y) = far(s); x as i64 * x as i64 + y as i64 * y as i64 }) } else { d.screens.first() })?;
         Some(Screen { work: Rect { left: s.work[0], top: s.work[1], right: s.work[2], bottom: s.work[3] }, scale: s.scale, unit: 1.0 })
+    }
+    /// Is an app using the full screen? The answer comes with the last look at the screens.
+    pub fn covered(&self, _: (i32, i32)) -> bool {
+        if crate::win::dry().is_some() { return std::env::var_os("KONTHO_FAKE_FILM").is_some_and(|p| std::path::Path::new(&p).exists()) }
+        DESK.lock().film
     }
     /// Puts the picture on the screen. `dirty`: only this part of it has changed; the rest of it is empty.
     pub fn push(&self, c: &Canvas, at: (i32, i32), dirty: Option<Rect>) {

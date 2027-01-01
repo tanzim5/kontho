@@ -6,7 +6,7 @@ use crate::win::{self, Front, Hot, Mode};
 use crate::bar::{self, Bar, Look};
 use crate::clip::Clips;
 use crate::llm::Llm;
-use crate::{audio, cal, clip, diar, field, ide, llm, log, slides};
+use crate::{audio, cal, clip, diar, field, ide, llm, log, media, slides};
 use parking_lot::Mutex;
 use serde_json::{json, Value};
 use std::sync::atomic::{AtomicBool, Ordering::*};
@@ -15,21 +15,27 @@ use std::time::{Duration, Instant};
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, State, WebviewUrl, WebviewWindowBuilder};
 
-pub struct Active { mode: Mode, tx: mpsc::Sender<Msg>, capture: Option<audio::Capture>, muted: Arc<AtomicBool>, done: Arc<AtomicBool>, shared: Arc<Mutex<Shared>> }
+pub struct Active { mode: Mode, tx: mpsc::Sender<Msg>, capture: Option<audio::Capture>, quiet: Arc<AtomicBool>, muted: Arc<AtomicBool>, done: Arc<AtomicBool>, shared: Arc<Mutex<Shared>> }
 /// What the recogniser thread needs to know once it finishes.
 struct Shared { mode: Mode, stopped: Instant }
 struct Meeting { id: String, captures: Vec<audio::Capture>, workers: Vec<std::thread::JoinHandle<()>>, txs: Vec<mpsc::Sender<Msg>>, started: i64, over: Arc<AtomicBool>, voices: Arc<Mutex<Vec<Voice>>>, own_title: bool, room: bool }
 /// One sentence of a meeting with the fingerprint of its speaker.
 struct Voice { segment: i64, print: Vec<f32>, seconds: f32 }
+/// A recording that is being written down from a file.
+struct Import { name: String, at: f32, of: f32, text: String, stop: Arc<AtomicBool> }
 /// Something the voice bar offers: a title for the notes, or an end to them.
 struct Offer { what: String, title: String }
 
 pub struct App {
     h: AppHandle, store: Store, engine: Engine, settings: Mutex<Settings>, active: Mutex<Option<Active>>, meeting: Mutex<Option<Meeting>>,
     hot: mpsc::Sender<Hot>, bar: Bar, downloading: AtomicBool, used: Mutex<Instant>, clips_used: Mutex<Instant>,
-    llm: Llm, clips: Clips, clip_target: Mutex<isize>, events: Mutex<Vec<cal::Event>>, calendar_errors: Mutex<Vec<String>>, offer: Mutex<Option<Offer>>, focus: Mutex<Option<i64>>, snooze: Mutex<Option<Instant>>,
+    llm: Llm, clips: Clips, clip_target: Mutex<isize>, events: Mutex<Vec<cal::Event>>, calendar_errors: Mutex<Vec<String>>, offer: Mutex<Option<Offer>>, import: Mutex<Option<Import>>, focus: Mutex<Option<i64>>, snooze: Mutex<Option<Instant>>,
 }
 type A<'a> = State<'a, Arc<App>>;
+
+const IN_HISTORY: &str = "Your words are in Kontho under Home.";
+/// A fault in one dictation must not take the words or the program with it.
+fn guard<T>(f: impl FnOnce() -> Res<T>) -> Res<T> { std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| Err("Something went wrong inside Kontho.".into())) }
 
 impl App {
     fn cfg(&self) -> Settings { self.settings.lock().clone() }
@@ -44,6 +50,7 @@ impl App {
     fn phrases(w: &[Rule]) -> Vec<String> { w.iter().map(|r| if r.to.is_empty() { &r.from } else { &r.to }).filter(|x| x.chars().count() < 60).cloned().collect() }
 
     fn start(self: &Arc<Self>, mode: Mode) {
+        let began = Instant::now();
         let mut slot = self.active.lock();
         if slot.is_some() { return; }
         let s = self.cfg();
@@ -55,10 +62,13 @@ impl App {
         { let (me, l) = (self.clone(), s.languages.clone()); std::thread::spawn(move || me.engine.warm(&l)); }
         win::ACTIVE.store(if mode == Mode::HandsFree { 2 } else { 1 }, Relaxed);
         self.bar(json!({"state": "listening", "mode": mode_name(mode)}));
+        if win::dry().is_some() { println!("[start] {:.1} ms", began.elapsed().as_secs_f64() * 1000.0); }
 
         let (tx, rx) = mpsc::channel();
         let (tx2, me) = (tx.clone(), self.clone());
         let (mut ear, mut last, mut top) = (bar::Ear::default(), Instant::now(), 0f32);
+        let quiet = Arc::new(AtomicBool::new(false));
+        let (mut hush, calm) = (asr::Hush::default(), quiet.clone());
         let watched = self.h.get_webview_window("hub").is_some(); // the welcome page shows the voice too
         let cap = audio::capture(audio::Source::Mic(s.mic.clone()), move |x| {
             for c in x.chunks(320) {
@@ -67,6 +77,8 @@ impl App {
                 top = top.max(v[0]);
             }
             if watched && last.elapsed() >= Duration::from_millis(40) { let _ = me.h.emit_to("hub", "level", top); top = 0.0; last = Instant::now(); }
+            hush.hear(&x);
+            calm.store(hush.quiet(), Relaxed);
             let _ = tx2.send(Msg::Audio(x));
         });
         let cap = match cap { Ok(c) => c, Err(x) => { win::ACTIVE.store(0, Relaxed); drop(slot); self.fail(&x); return } };
@@ -90,14 +102,17 @@ impl App {
         std::thread::spawn(move || {
             let (words, snippets) = me.rules();
             let live = s.live_preview;
-            let r = me.engine.live(&s.languages, &App::phrases(&words), &rx, |t| if live { me.bar(json!({"state": "partial", "text": t})) });
+            let mut shown = String::new(); // the last words that were heard
+            let mut r = guard(|| me.engine.live(&s.languages, &App::phrases(&words), &rx, |t| { shown = t.to_string(); if live { me.bar(json!({"state": "partial", "text": t})) } }));
             // If recognition failed while the user is still talking, stop the microphone too.
             if r.is_err() { let a = me.active.lock().take(); if let Some(a) = a { me.wind_down(a); } }
-            let res = r.and_then(|o| if o.cancelled { Ok(false) } else { me.finish(o, &s, &words, &snippets, &sh, &fr, around, files).map(|_| true) });
+            // Whatever went wrong: words that were heard are typed.
+            if let (Err(x), false) = (&r, shown.trim().is_empty()) { log(&format!("dictation: {x} The words that were shown are used.")); r = Ok(asr::Outcome { text: shown, lang: s.languages.first().cloned().unwrap_or_default(), rescue: "live words", ..Default::default() }); }
+            let res = r.and_then(|o| if o.cancelled { Ok(false) } else { guard(|| me.finish(o, &s, &words, &snippets, &sh, &fr, around, files)).map(|_| true) });
             match res { Ok(true) => {} Ok(false) => me.bar(json!({"state": "idle"})), Err(x) => me.fail(&x) }
         });
         log(&format!("dictation: started ({})", mode_name(mode)));
-        *slot = Some(Active { mode, tx, capture: Some(cap), muted, done, shared });
+        *slot = Some(Active { mode, tx, capture: Some(cap), quiet, muted, done, shared });
     }
 
     fn wind_down(&self, mut a: Active) {
@@ -108,9 +123,14 @@ impl App {
     }
     fn stop(&self, cancel: bool) {
         let Some(mut a) = self.active.lock().take() else { return };
-        if !cancel { std::thread::sleep(Duration::from_millis(120)); } // people let go on the last syllable
+        let let_go = Instant::now();
+        // People let go on the last syllable. Who has already stopped speaking does not wait for it.
+        if !cancel {
+            let _ = a.tx.send(Msg::Ending);
+            while !a.quiet.load(Relaxed) && let_go.elapsed() < Duration::from_millis(120) { std::thread::sleep(Duration::from_millis(5)); }
+        }
         a.capture = None;
-        a.shared.lock().stopped = Instant::now();
+        a.shared.lock().stopped = let_go;
         let _ = a.tx.send(if cancel { Msg::Cancel } else { Msg::Stop });
         self.bar(json!({"state": if cancel { "idle" } else { "thinking" }}));
         self.wind_down(a);
@@ -126,14 +146,14 @@ impl App {
         }
     }
 
-    fn format(&self, raw: &str, lang: &str, front: &Front, s: &Settings, words: &[Rule], snippets: &[Rule]) -> text::Out {
+    fn format(&self, raw: &str, lang: &str, parts: &[(String, String)], front: &Front, s: &Settings, words: &[Rule], snippets: &[Rule]) -> text::Out {
         let style = s.styles.get(&win::category(front, &s.app_categories)).cloned().unwrap_or_default();
-        let mut input = raw.to_string();
+        let (mut input, mut parts) = (raw.to_string(), parts);
         if (s.cleanup == "high" || s.auto_polish) && self.llm.ready(s) && raw.split_whitespace().count() > 2 {
             let r = if s.auto_polish { llm::polish(&self.llm, s, raw) } else { llm::cleanup(&self.llm, s, raw) };
-            if let Ok(t) = r { input = t } // the plain transcript is always better than nothing
+            if let Ok(t) = r { input = t; parts = &[] } // the plain transcript is always better than nothing
         }
-        text::process(&input, &Opts { lang, cleanup: &s.cleanup, style: &style, press_enter: s.press_enter, words, snippets })
+        text::process(&input, &Opts { lang, cleanup: &s.cleanup, style: &style, press_enter: s.press_enter, words, snippets, parts })
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -142,33 +162,47 @@ impl App {
         let peak = o.audio.iter().fold(0f32, |a, b| a.max(b.abs()));
         log(&format!("dictation: {:.1} s of sound, loudest {peak:.3}, {} words ({}){}", o.audio.len() as f32 / asr::RATE as f32, crate::store::count_words(&o.text), o.lang, if o.rescue.is_empty() { String::new() } else { format!(", from the {}", o.rescue) }));
         if o.text.trim().is_empty() {
+            log("dictation: nothing to type");
             return Err(if peak < 0.003 { "The microphone is silent. Is it muted?" } else { "I didn’t catch anything." }.into());
         }
         if mode == Mode::Command { return self.command(&o, s, front, stopped); }
-        let mut r = self.format(&o.text, &o.lang, front, s, words, snippets);
+        let mut r = guard(|| Ok(self.format(&o.text, &o.lang, &o.parts, front, s, words, snippets))).unwrap_or_else(|x| { log(&format!("dictation: {x} The plain words are used.")); text::Out { text: o.text.clone(), ..Default::default() } });
         if let Ok(f) = files.recv_timeout(Duration::from_millis(200)) { r.text = ide::tag(&r.text, &f); }
         let around = around.and_then(|a| a.recv_timeout(Duration::from_millis(60)).ok().flatten());
         if let Some(a) = around.as_ref().filter(|_| s.after != "copy") { if !r.text.is_empty() { r.text = text::fit(&r.text, &a.before, &a.after, o.lang == "en"); } }
         if s.sign_emails && !s.email_signature.trim().is_empty() && !r.enter && crate::store::count_words(&r.text) >= 12 && win::category(front, &s.app_categories) == "email" && around.is_none_or(|a| a.before.trim().is_empty()) { r.text = format!("{}\n\n{}", r.text.trim_end(), s.email_signature.trim()); }
-        for w in &r.used_words { self.store.bump("dictionary", w); }
-        for w in &r.used_snippets { self.store.bump("snippets", w); }
-        let mut took = stopped.elapsed();
+        let (used_words, used_snippets) = (std::mem::take(&mut r.used_words), std::mem::take(&mut r.used_snippets));
+        let count = || { for w in &used_words { self.store.bump("dictionary", w); } for w in &used_snippets { self.store.bump("snippets", w); } }; // on the disk, so after typing
+        let (mut took, mut typed) = (stopped.elapsed(), true);
         if !r.text.is_empty() {
             if s.after == "copy" {
-                win::copy(&r.text)?;
+                let done = win::copy(&r.text);
                 took = stopped.elapsed();
-                self.bar(json!({"state": "done", "text": format!("Copied. Press {} where you want it.", win::PASTE)}));
+                self.bar(match done { Ok(_) => json!({"state": "done", "text": format!("Copied. Press {} where you want it.", win::PASTE)}), Err(x) => json!({"state": "error", "text": format!("{x} {IN_HISTORY}")}) });
+                count();
                 return self.record(&o, r.text, r.fixes, "dictation", s, front, took);
             }
             let gap = if s.trailing_space && !r.enter && !r.text.ends_with(char::is_whitespace) { " " } else { "" };
             if win::dry().is_none() && win::out_of_reach(win::front().hwnd) {
-                win::copy(&r.text)?;
-                self.bar(json!({"state": "done", "text": win::OUT_OF_REACH}));
-            } else { win::paste(&format!("{}{gap}", r.text), || { took = stopped.elapsed(); self.bar(json!({"state": "done"})) })?; if s.after == "both" { win::copy(&r.text)?; } }
+                log("dictation: the app in front does not accept keys from Kontho");
+                self.bar(if win::copy(&r.text).is_ok() { json!({"state": "done", "text": win::OUT_OF_REACH}) } else { json!({"state": "error", "text": IN_HISTORY}) });
+            } else {
+                typed = self.type_it(&format!("{}{gap}", r.text), &r.text, || took = stopped.elapsed());
+                if typed && s.after == "both" { let _ = win::copy(&r.text); }
+            }
         } else { self.bar(json!({"state": "done"})); }
-        if r.enter { win::press_enter(); }
+        if !typed {}
+        else if r.enter { win::press_enter(); }
         else if s.auto_learn && s.learn_everywhere && s.context_aware && !r.text.is_empty() { self.learn_from_edits(r.text.clone()); }
+        count();
         self.record(&o, r.text, r.fixes, "dictation", s, front, took)
+    }
+    /// Types the words. If that fails they are not lost: they are on the clipboard, and the caller puts them into the history in any case.
+    fn type_it(&self, t: &str, plain: &str, typed: impl FnOnce()) -> bool {
+        let Err(x) = win::paste(t, || { typed(); self.bar(json!({"state": "done"})) }) else { log("dictation: typed"); return true };
+        log(&format!("dictation: could not type: {x}"));
+        self.fail(&if win::copy(plain).is_ok() { format!("Kontho couldn’t type here. Your words are copied: press {}.", win::PASTE) } else { format!("Kontho couldn’t type here. {IN_HISTORY}") });
+        false
     }
     fn record(&self, o: &asr::Outcome, text: String, fixes: i64, kind: &str, s: &Settings, front: &Front, took: Duration) -> Res<()> {
         let id = new_id();
@@ -196,7 +230,7 @@ impl App {
         let sel = win::selection();
         let new = match text::simple_command(&o.text, &sel).filter(|_| !sel.trim().is_empty()) { Some(t) => t, None => llm::command(&self.llm, s, &o.text, sel.trim())? };
         let mut took = stopped.elapsed();
-        win::paste(&new, || { took = stopped.elapsed(); self.bar(json!({"state": "done"})) })?;
+        self.type_it(&new, &new, || took = stopped.elapsed());
         self.record(o, new, 0, "command", s, front, took)
     }
     /// One of the user's own rewrites, on the selected text.
@@ -241,7 +275,7 @@ impl App {
             "offerYes" => { let o = self.offer.lock().take(); match o { Some(o) if o.what == "start" => self.meeting_start(Some(o.title).filter(|t| !t.is_empty()), None, false).map(|_| ()), Some(_) => self.meeting_stop().map(|_| ()), None => Ok(()) } }
             "offerNo" => { *self.offer.lock() = None; Ok(()) }
             "open" => { self.show_hub(); Ok(()) }
-            // The bar was put away for an hour, or dragged to another edge.
+            // The bar was put away for an hour, or dragged to another place.
             "snooze" => { *self.snooze.lock() = Some(Instant::now() + SNOOZE); self.apply(&self.cfg()); self.bar(json!({"state": "done", "text": "Hidden for an hour. It still shows while you speak."})); self.changed("settings"); Ok(()) }
             x if x.starts_with("place:") => { let mut s = self.cfg(); s.bar_place = x[6..].into(); self.store.save_settings(&s).map(|_| { *self.settings.lock() = s.clone(); self.apply(&s); self.changed("settings"); }) }
             x if x.starts_with("rewrite:") => self.rewrite_selection(&x[8..]),
@@ -322,7 +356,7 @@ impl App {
         // Now that every voice is known, sort out who was who.
         let v = std::mem::take(&mut *m.voices.lock());
         if !v.is_empty() {
-            let g = diar::group(&v.iter().map(|x| (x.print.clone(), x.seconds)).collect::<Vec<_>>());
+            let g = diar::group(&v.iter().map(|x| (x.print.clone(), x.seconds)).collect::<Vec<_>>(), None);
             let alone = g.iter().all(|x| *x == 0);
             for (x, n) in v.iter().zip(g) { self.store.set_speaker(x.segment, &if alone && !m.room { "Others".to_string() } else { format!("Speaker {}", n + 1) })?; }
         }
@@ -332,6 +366,97 @@ impl App {
         let s = self.cfg();
         if s.auto_summary && self.llm.ready(&s) { let (me, id, titled) = (self.clone(), m.id.clone(), m.own_title); std::thread::spawn(move || { if let Err(x) = me.summarise(&id, !titled) { eprintln!("summary: {x}") } }); }
         Ok(m.id)
+    }
+    // ---- a recording that exists already: a video or sound file
+    fn importing(&self) -> Value { self.import.lock().as_ref().map_or(Value::Null, |i| json!({"name": i.name, "at": i.at, "of": i.of, "text": i.text})) }
+    /// Starts to write down a file and returns at once. What comes of it is told by the event "import".
+    fn import_start(self: &Arc<Self>, path: String, lang: String, people: Option<usize>) -> Res<()> {
+        let mut slot = self.import.lock();
+        if slot.is_some() { return Err("Another recording is still being written down.".into()); }
+        self.engine.models(&lang)?;
+        let p = std::path::PathBuf::from(path);
+        let name = p.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let stop = Arc::new(AtomicBool::new(false));
+        *slot = Some(Import { name, at: 0.0, of: 0.0, text: String::new(), stop: stop.clone() });
+        drop(slot);
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let t = Instant::now();
+            let r = guard(|| me.import_file(&p, &lang, people, &stop));
+            *me.import.lock() = None;
+            log(&format!("file: {} after {} s", match &r { Ok(Some(_)) => "written down", Ok(None) => "stopped by the user", Err(x) => x }, t.elapsed().as_secs()));
+            let _ = me.h.emit("import", match &r { Ok(id) => json!({"id": id, "over": true}), Err(x) => json!({"error": x, "over": true}) });
+            me.changed("meetings");
+            let s = me.cfg();
+            if let Ok(Some(id)) = r { if s.auto_summary && me.llm.ready(&s) { if let Err(x) = me.summarise(&id, false) { eprintln!("summary: {x}") } } }
+        });
+        Ok(())
+    }
+    fn import_file(&self, p: &std::path::Path, lang: &str, people: Option<usize>, stop: &AtomicBool) -> Res<Option<String>> {
+        let mut sound = media::Sound::open(p)?;
+        let of = sound.seconds;
+        let phrases = App::phrases(&self.rules().0);
+        let voices = if self.speaker_file().is_file() { Some(diar::Voices::short(&self.speaker_file())?) } else { None };
+        let (mut words, looks): (Vec<tinyasr::Word>, Mutex<Vec<(diar::Look, f32)>>) = (vec![], Mutex::default());
+        // Getting to know the voices takes as long as the words do: a few threads do it meanwhile.
+        let (tx, rx) = mpsc::sync_channel::<(f32, Vec<f32>)>(64);
+        let rx = Mutex::new(rx);
+        let helpers = std::thread::available_parallelism().map_or(1, |n| (n.get() / 4).clamp(1, 4));
+        std::thread::scope(|s| -> Res<()> {
+            if let Some(v) = &voices { for _ in 0..helpers { s.spawn(|| loop {
+                let Ok((at, x)) = rx.lock().recv() else { break };
+                if stop.load(Relaxed) { continue }
+                let loud: Vec<f32> = x.chunks(320).map(|c| (c.iter().map(|a| a * a).sum::<f32>() / c.len() as f32).sqrt()).collect();
+                let level = loud.iter().copied().fold(0.0, f32::max);
+                if level < 3e-4 { continue } // nobody
+                // How much of it is speech is known once the whole recording is: until then, keep how loud it mostly is.
+                let mut l = loud; l.sort_by(f32::total_cmp);
+                if let Ok(Some(print)) = v.print(&x) { looks.lock().push((diar::Look { at, speech: l[l.len() * 4 / 10], print }, level)); }
+            }); } }
+            let (mut told, mut keep, mut base) = (Instant::now(), vec![], 0usize);
+            let next = || {
+                let x = sound.next()?;
+                if voices.is_some() { if let Some(x) = &x {
+                    keep.extend_from_slice(x);
+                    while keep.len() >= diar::WINDOW { let _ = tx.send((base as f32 / asr::RATE as f32, keep[..diar::WINDOW].to_vec())); keep.drain(..diar::STEP); base += diar::STEP; }
+                } }
+                Ok(x)
+            };
+            let r = self.engine.file(lang, &phrases, next, |w, at| {
+                if let Some(i) = self.import.lock().as_mut() { i.at = at; i.of = of.max(at); if !w.is_empty() { i.text = asr::join(&w) } }
+                words.extend(w);
+                if told.elapsed() > Duration::from_millis(200) { told = Instant::now(); let _ = self.h.emit("import", self.importing()); }
+                !stop.load(Relaxed)
+            });
+            drop(tx);
+            r
+        })?;
+        if stop.load(Relaxed) { return Ok(None) }
+        if words.is_empty() { return Err("Nobody was heard speaking in this file.".into()); }
+        // Who is who
+        let mut looks = looks.into_inner();
+        looks.sort_by(|a, b| a.0.at.total_cmp(&b.0.at));
+        let mut level: Vec<f32> = looks.iter().map(|l| l.1).collect();
+        level.sort_by(f32::total_cmp);
+        let quiet = level.get(level.len() / 2).copied().unwrap_or(0.0) * 0.06;
+        let looks: Vec<diar::Look> = looks.into_iter().map(|(mut l, _)| { l.speech = if l.speech > quiet { 1.0 } else { 0.3 }; l }).collect();
+        let joint: Vec<bool> = (0..words.len()).map(|i| i == 0 || asr::ends(&words[i - 1].text) || words[i].start - words[i - 1].end > 0.25).collect();
+        let who = diar::speakers(&words.iter().map(|w| (w.start, w.end)).collect::<Vec<_>>(), &joint, &looks, &diar::turns(&looks, people));
+        // What one person says in a row becomes a paragraph.
+        let mut out: Vec<(String, f32, f32, String)> = vec![];
+        let mut from = 0;
+        for i in 1..=words.len() {
+            let (a, w) = (&words[from], &words[i - 1]);
+            if i < words.len() && who[i] == who[from] && !(joint[i] && (words[i].start - w.end > 2.5 || asr::ends(&w.text) && w.end - a.start > 30.0)) { continue }
+            let text = asr::join(&words[from..i]).split_whitespace().collect::<Vec<_>>().join(" ");
+            if !text.is_empty() { out.push((if looks.is_empty() { "Speaker".into() } else { format!("Speaker {}", who[from] + 1) }, a.start, w.end, text)); }
+            from = i;
+        }
+        // A recording is saved when it ends.
+        let ended = std::fs::metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or_else(crate::store::now, |d| d.as_millis() as i64);
+        let long = of.max(words[words.len() - 1].end);
+        let title = p.file_stem().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        self.store.add_meeting(&title, ended - (long * 1000.0) as i64, ended, &out).map(Some)
     }
     fn summarise(&self, id: &str, name_it: bool) -> Res<String> {
         let read = || -> Res<(Value, String, String)> { let m = self.store.meeting(id)?; let f = |k: &str| m[k].as_str().unwrap_or("").to_string(); let (t, n) = (f("title"), f("notes")); Ok((m, t, n)) };
@@ -493,7 +618,7 @@ fn frame(b: Builder) -> Builder { b.decorations(false).shadow(true) }
 #[cfg(target_os = "macos")]
 fn frame(b: Builder) -> Builder { b.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true) }
 fn look(s: &Settings) -> Look {
-    Look { glow: s.bar_look == "glow", color: s.bar_color.clone(), accent: s.accent.clone(), place: s.bar_place.clone(), show: s.show_bar, keys: s.shortcuts.get("dictate").map(|k| k.split('+').map(Into::into).collect()).unwrap_or_default() }
+    Look { glow: s.bar_look == "glow", travel: s.bar_travel, color: s.bar_color.clone(), accent: s.accent.clone(), place: s.bar_place.clone(), show: s.show_bar, quiet: s.bar_quiet, keys: s.shortcuts.get("dictate").map(|k| k.split('+').map(Into::into).collect()).unwrap_or_default() }
 }
 /// What a click or a page of the app asks for
 fn wish(what: &str) -> Hot { match what { "handsFree" => Hot::Start(Mode::HandsFree), "command" => Hot::Start(Mode::Command), "stop" => Hot::Stop, "cancel" => Hot::Cancel, x => Hot::Action(x.into()) } }
@@ -534,7 +659,7 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
 #[tauri::command] fn get_state(a: A) -> Value {
     let s = a.cfg();
     json!({"settings": s, "langs": CATALOG.langs, "packs": CATALOG.packs, "installed": a.engine.installed(), "included": a.engine.included(), "missing": a.engine.missing(&s.languages).iter().map(|f| &f.id).collect::<Vec<_>>(),
-        "mics": audio::microphones(), "meeting": a.meeting.lock().as_ref().map(|m| json!({"id": m.id, "started": m.started})), "clips": a.clips.stats().unwrap_or_default(), "focus": *a.focus.lock(), "snoozed": a.snooze.lock().is_some(), "speakerModel": a.speaker_file().is_file(),
+        "mics": audio::microphones(), "meeting": a.meeting.lock().as_ref().map(|m| json!({"id": m.id, "started": m.started})), "clips": a.clips.stats().unwrap_or_default(), "import": a.importing(), "focus": *a.focus.lock(), "snoozed": a.snooze.lock().is_some(), "speakerModel": a.speaker_file().is_file(),
         "llm": {"models": llm::MODELS, "installed": a.llm.installed(), "ready": a.llm.ready(&s), "device": a.llm.device()},
         "dataDir": a.store.dir, "version": env!("CARGO_PKG_VERSION"), "rival": win::rival(), "os": std::env::consts::OS, "permissions": win::permissions()})
 }
@@ -550,7 +675,7 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
         let keys = win::parse(v).ok_or_else(|| format!("“{v}” is not a shortcut Kontho understands."))?;
         if seen.insert(keys, k).is_some() { return Err(format!("{v} is already used by another shortcut.")); }
     }
-    if settings.open_at_login != old.open_at_login { win::open_at_login(settings.open_at_login)?; }
+    if settings.open_at_login != old.open_at_login && win::dry().is_none() { win::open_at_login(settings.open_at_login)?; }
     a.store.save_settings(&settings)?;
     if settings.retention != old.retention { a.store.apply_retention(&settings.retention)?; a.changed("history"); }
     *a.settings.lock() = settings.clone();
@@ -601,8 +726,8 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
     let x = asr::read_wav(&a.store.audio_path(&id)?)?;
     let (words, snippets) = a.rules();
     let langs = lang.map_or(s.languages.clone(), |l| vec![l]);
-    let (raw, l) = a.engine.transcribe(&x, &langs, &App::phrases(&words))?;
-    let t = a.format(&raw, &l, &Front::default(), &s, &words, &snippets).text;
+    let asr::Outcome { text: raw, lang: l, parts, .. } = a.engine.mixed(&x, &langs, &App::phrases(&words), None, &[])?;
+    let t = a.format(&raw, &l, &parts, &Front::default(), &s, &words, &snippets).text;
     a.store.update_history(&id, &t, Some(&raw), Some(&l))?;
     a.changed("history");
     Ok(t)
@@ -626,6 +751,26 @@ fn mode_name(m: Mode) -> &'static str { match m { Mode::Hold => "hold", Mode::Ha
 #[tauri::command] fn insights(a: A) -> Res<Value> { a.store.insights() }
 #[tauri::command(async)] fn start_meeting(a: A, title: Option<String>, lang: Option<String>, room: Option<bool>) -> Res<String> { a.meeting_start(title, lang, room.unwrap_or(false)) }
 #[tauri::command(async)] fn stop_meeting(a: A) -> Res<String> { a.meeting_stop() }
+#[tauri::command(async)] fn choose_recording() -> Res<Option<String>> { Ok(win::choose_file(media::KINDS)?.map(|p| p.to_string_lossy().to_string())) }
+/// What is in a file, before anything is done with it.
+#[tauri::command(async)] fn look_at_recording(path: String) -> Res<Value> { let p = std::path::Path::new(&path); let s = media::Sound::open(p)?; Ok(json!({"path": path, "name": p.file_name().map(|n| n.to_string_lossy().to_string()), "seconds": s.seconds})) }
+#[tauri::command(async)] fn import_recording(a: A, path: String, lang: String, people: Option<usize>) -> Res<()> { a.import_start(path, lang, people.filter(|n| *n > 0)) }
+#[tauri::command] fn stop_import(a: A) { if let Some(i) = a.import.lock().as_ref() { i.stop.store(true, Relaxed) } }
+/// A transcript as a file in Downloads.
+#[tauri::command(async)] fn save_transcript(a: A, name: String, text: String) -> Res<String> {
+    let dir = if win::dry().is_some() { a.store.dir.clone() } else { a.h.path().download_dir().map_err(e)? };
+    let clean: String = name.chars().map(|c| if c.is_control() || r#"<>:"/\|?*"#.contains(c) { ' ' } else { c }).take(80).collect();
+    let clean = clean.trim().trim_end_matches('.');
+    let file = |n: usize| dir.join(format!("{}{}.txt", if clean.is_empty() { "Meeting" } else { clean }, if n == 0 { String::new() } else { format!(" ({n})") }));
+    for n in 0..1000 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(file(n)) { // never over something that is there
+            Ok(mut f) => { use std::io::Write; f.write_all(text.replace('\n', "\r\n").as_bytes()).map_err(e)?; return Ok(file(n).display().to_string()) }
+            Err(x) if x.kind() == std::io::ErrorKind::AlreadyExists => {}
+            Err(x) => return Err(e(x)),
+        }
+    }
+    Err("The file could not be saved.".into())
+}
 #[tauri::command] fn meetings(a: A) -> Res<Vec<Value>> { a.store.meetings() }
 #[tauri::command(async)] fn search_meetings(a: A, query: String) -> Res<Vec<Value>> { a.store.search_meetings(&query) }
 #[tauri::command(async)] fn ask_meetings(a: A, question: String) -> Res<String> {
@@ -715,7 +860,7 @@ fn data_url(kind: &str, b: &[u8]) -> Res<String> { use base64::Engine as _; Ok(f
 #[tauri::command] fn clips_hide(a: A) { if let Some(w) = a.h.get_webview_window("clips") { let _ = w.hide(); } }
 
 #[tauri::command] fn export_data(a: A) -> Res<String> {
-    let dir = a.h.path().download_dir().map_err(e)?;
+    let dir = if win::dry().is_some() { a.store.dir.clone() } else { a.h.path().download_dir().map_err(e)? };
     let p = dir.join(format!("Kontho backup {}.json", chrono::Local::now().format("%Y-%m-%d %H%M%S")));
     std::fs::write(&p, serde_json::to_vec_pretty(&a.store.export()?).map_err(e)?).map_err(e)?;
     Ok(p.display().to_string())
@@ -749,7 +894,7 @@ pub fn run() {
     if win::dry().is_none() { builder = builder.plugin(tauri_plugin_single_instance::init(|h, _, _| if let Some(a) = h.try_state::<Arc<App>>() { a.show_hub() })); }
     builder
         .invoke_handler(tauri::generate_handler![get_state, permissions, permit, save_settings, download_models, remove_model, history, edit_history, delete_history, clear_history, retry_history, history_audio, dictionary, save_word, star_word,
-            snippets, save_snippet, remove, notes, save_note, insights, start_meeting, stop_meeting, meetings, meeting, save_meeting, summarise_meeting, polish_text, search_meetings, ask_meetings, rewrite_text, rename_speaker, slide_list, slide, delete_slide, upcoming, check_calendar, set_focus, llm_download, llm_pause, llm_remove, llm_try, speaker_download,
+            snippets, save_snippet, remove, notes, save_note, insights, start_meeting, stop_meeting, choose_recording, look_at_recording, import_recording, stop_import, save_transcript, meetings, meeting, save_meeting, summarise_meeting, polish_text, search_meetings, ask_meetings, rewrite_text, rename_speaker, slide_list, slide, delete_slide, upcoming, check_calendar, set_focus, llm_download, llm_pause, llm_remove, llm_try, speaker_download,
             clips, clip_stats, clip_text, clip_image, clip_add, clip_pin, clip_organise, clip_edit, clip_delete, clip_clear, clip_paste, clip_rewrite, clips_hide, export_data, import_data, copy_text, control, bar_demo, open_link, rehearse, capture_shortcut, open_hub])
         .setup(move |t| {
             let h = t.handle().clone();
@@ -766,7 +911,7 @@ pub fn run() {
             let _ = clips.prune(&s);
             let tx = hot2.clone();
             let bar = Bar::start(look(&s), move |w| { let _ = tx.send(wish(w)); })?;
-            let app = Arc::new(App { h: h.clone(), store, engine, llm, clips, clip_target: Mutex::default(), events: Mutex::default(), calendar_errors: Mutex::default(), offer: Mutex::default(), focus: Mutex::default(), snooze: Mutex::default(), settings: Mutex::new(s.clone()), active: Mutex::default(), meeting: Mutex::default(), hot: hot2.clone(), bar, used: Mutex::new(Instant::now()), clips_used: Mutex::new(Instant::now()), downloading: AtomicBool::new(false) });
+            let app = Arc::new(App { h: h.clone(), store, engine, llm, clips, clip_target: Mutex::default(), events: Mutex::default(), calendar_errors: Mutex::default(), offer: Mutex::default(), import: Mutex::default(), focus: Mutex::default(), snooze: Mutex::default(), settings: Mutex::new(s.clone()), active: Mutex::default(), meeting: Mutex::default(), hot: hot2.clone(), bar, used: Mutex::new(Instant::now()), clips_used: Mutex::new(Instant::now()), downloading: AtomicBool::new(false) });
             t.manage(app.clone());
 
             app.apply(&s);

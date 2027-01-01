@@ -40,8 +40,12 @@ pub struct Settings {
     pub bar_look: String,
     /// "#rrggbb", or empty for the colour that goes with the look
     pub bar_color: String,
-    /// bottom | left | right
+    /// bottom | left | right | at:x,y with x and y as parts of the screen, 0 to 1
     pub bar_place: String,
+    /// Out of sight while a film or a game fills the screen
+    pub bar_quiet: bool,
+    /// The wave wanders off to the left as you speak, instead of rising and falling in its place
+    pub bar_travel: bool,
     /// Colour theme of the windows; the list is in ui/color.js
     pub accent: String,
     /// Which defaults these settings were last brought up to date with
@@ -137,7 +141,7 @@ impl Default for Settings {
             cleanup: s("medium"),
             styles: map(&[("personal", s("casual")), ("work", s("formal")), ("email", s("formal")), ("other", s("formal"))]),
             app_categories: [(apps::WORK, "work"), (apps::EMAIL, "email"), (apps::PERSONAL, "personal")].iter().flat_map(|(l, c)| l.iter().map(|a| (s(a), s(c)))).collect(),
-            mute_audio: true, sounds: true, press_enter: false, trailing_space: true, after: s("type"), show_bar: true, bar_look: s("wave"), bar_color: s(""), bar_place: s("bottom"), accent: s("ocean"), rev: 5, live_preview: true,
+            mute_audio: true, sounds: true, press_enter: false, trailing_space: true, after: s("type"), show_bar: true, bar_look: s("wave"), bar_color: s(""), bar_place: s("bottom"), bar_quiet: true, bar_travel: false, accent: s("ocean"), rev: 5, live_preview: true,
             auto_learn: true, save_audio: false, retention: s("forever"), theme: s("system"), open_at_login: false,
             llm_model: String::new(), llm_device: s("auto"), context_aware: true, learn_everywhere: true, tag_files: true, sign_emails: false, email_signature: String::new(),
             call_prompt: true, tell_speakers: true, slides: false, auto_summary: true, calendars: vec![],
@@ -319,6 +323,16 @@ impl Store {
     pub fn new_meeting(&self, title: &str) -> Res<String> {
         let id = new_id();
         self.exec("INSERT INTO meetings(id,title,started) VALUES(?1,?2,?3)", params![id, title, now()])?;
+        Ok(id)
+    }
+    /// A meeting that was written down from a file, all at once: (speaker, start, end, text).
+    pub fn add_meeting(&self, title: &str, started: i64, ended: i64, lines: &[(String, f32, f32, String)]) -> Res<String> {
+        let id = new_id();
+        let mut db = self.db.lock();
+        let t = db.transaction().map_err(e)?;
+        t.execute("INSERT INTO meetings(id,title,started,ended) VALUES(?1,?2,?3,?4)", params![id, title, started, ended]).map_err(e)?;
+        for (who, a, b, text) in lines { t.execute("INSERT INTO segments(meeting,speaker,start,end,text) VALUES(?1,?2,?3,?4,?5)", params![id, who, a, b, text]).map_err(e)?; }
+        t.commit().map_err(e)?;
         Ok(id)
     }
     pub fn end_meeting(&self, id: &str) -> Res<()> { self.exec("UPDATE meetings SET ended=?2 WHERE id=?1", params![id, now()]).map(|_| ()) }

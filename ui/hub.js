@@ -1,4 +1,4 @@
-import { wave } from './wave.js';
+import { pretend, wave } from './wave.js';
 import { PILLS, FLOWS, THEMES, colors, dress, isColor, onDark, ramp, surprise } from './color.js';
 import { h, icon, nice, ago, bytes, MAC, CMD } from './dom.js';
 const { core: { invoke }, event: { listen }, window: { getCurrentWindow } } = window.__TAURI__;
@@ -11,14 +11,21 @@ const call = async (c, a) => { try { return await invoke(c, a); } catch (e) { to
 const quiet = f => (...a) => f(...a)?.catch?.(() => {});
 const nf = new Intl.NumberFormat(), keys = s => s.split('+').map(k => h('kbd', {}, k));
 const clock = ms => new Date(ms).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-const span = s => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
+const span = s => s >= 3600 ? `${Math.floor(s / 3600)}:${String(Math.floor(s % 3600 / 60)).padStart(2, '0')}:${String(Math.floor(s % 60)).padStart(2, '0')}` : `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, '0')}`;
 const debounce = (f, ms) => { let t; const d = (...a) => { clearTimeout(t); t = setTimeout(() => { t = 0; f(...a); }, ms); }; return d; };
 let S, page = 'home', main;
 const langName = c => S.langs.find(l => l.code === c)?.name ?? c;
 const theme = () => dress(S.settings);
 matchMedia('(prefers-color-scheme:dark)').onchange = () => S && theme();
-const load = async () => { S = await invoke('get_state'); S.langs.sort((a, b) => a.name.localeCompare(b.name)); theme(); };
-const save = async patch => { try { await call('save_settings', { settings: { ...S.settings, ...patch } }); } finally { await load(); } };
+const waiting = []; // changes that are on their way to the program
+const load = async () => { S = await invoke('get_state'); Object.assign(S.settings, ...waiting); S.langs.sort((a, b) => a.name.localeCompare(b.name)); theme(); };
+/** One change after the other, each on top of what the program has by then: two quick clicks never undo each other. */
+let saving = Promise.resolve();
+const save = patch => {
+  waiting.push(patch); Object.assign(S.settings, patch);
+  const p = saving.then(async () => { try { await call('save_settings', { settings: { ...(await invoke('get_state')).settings, ...patch } }); } finally { waiting.splice(waiting.indexOf(patch), 1); await load(); } });
+  saving = p.catch(() => {}); return p;
+};
 /** Headings, lists and bold, as elements. Never HTML from the text itself. */
 const markdown = t => {
   const bold = x => x.split(/\*\*(.+?)\*\*/).map((p, i) => i % 2 ? h('b', {}, p) : p), out = []; let ul;
@@ -39,10 +46,11 @@ const pages = {
     root.append(h('div.hero', {}, hw, h('div.grow', {}, h('div.t', {}, 'Hold ', ...keys(S.settings.shortcuts.dictate), ' and speak'), h('p', {}, 'Let go, and your words are typed wherever your cursor is. Nothing leaves this computer.'))));
     if (t.count) root.append(h('div.stats', {}, stat(nf.format(t.words), 'words dictated'), stat(t.seconds > 5 ? Math.round(t.words / t.seconds * 60) : '–', 'words per minute'), stat(ins.streak, ins.streak === 1 ? 'day in a row' : 'days in a row')));
     root.append(q, box);
-    let n = 0, day = '';
+    let n = 0, day = '', run = 0;
     const more = async reset => {
       if (reset) { n = 0; day = ''; }
-      const rows = await call('history', { query: q.value, offset: n });
+      const mine = ++run, rows = await call('history', { query: q.value, offset: n });
+      if (mine !== run) return; // a newer search has started
       if (reset) box.replaceChildren();
       if (!rows.length && !n) return box.append(h('div.empty', {}, h('b', {}, q.value ? 'No matches' : 'Your words will show up here'), q.value ? 'Try another word.' : S.settings.retention === 'never' ? 'Kontho is set not to keep transcripts.' : 'Click into any text box, then hold the shortcut and talk.'));
       for (const r of rows) { const d = new Date(r.ts).toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }); if (d !== day) box.append(h('div.day', {}, d === new Date().toLocaleDateString([], { weekday: 'long', day: 'numeric', month: 'long' }) ? 'Today' : d)); day = d; box.append(entry(r)); }
@@ -104,6 +112,7 @@ const pages = {
     const where = h('select', { style: 'width:auto', 'aria-label': 'Kind of meeting' }, h('option', { value: '' }, 'Online call'), h('option', { value: '1' }, 'In this room'));
     const start = quiet(async title => { const i = await call('start_meeting', { title, lang: lang.value, room: !!where.value }); await load(); go('meetings', i); });
     root.append(h('div.hero', {}, h('div.grow', {}, h('div.t', {}, live ? 'Recording now' : 'Start meeting notes')), live ? btn('Open', () => go('meetings', live.id), '.pri') : [where, lang, btn('Record', () => start(null), '.pri')]));
+    root.append(recording(root));
     const next = h('div'); root.append(next);
     const upcoming = async () => {
       if (!S.settings.calendars.length) return next.replaceChildren(h('p.soft.small', {}, 'Add your calendar in ', h('button.link', { onclick: () => go('settings', 'meetings') }, 'Settings'), ' to see what’s next and be asked when it starts.'));
@@ -126,6 +135,33 @@ const pages = {
 /** The part of a text around the words that were looked for. */
 const around = (t, w) => { const i = t.toLowerCase().indexOf(w.toLowerCase()); return i < 0 ? t.slice(0, 160) : [i > 70 ? '…' : '', t.slice(Math.max(0, i - 70), i), h('mark', {}, t.slice(i, i + w.length)), t.slice(i + w.length, i + w.length + 100), t.length > i + w.length + 100 ? '…' : '']; };
 const stat = (v, l) => h('div.stat', {}, h('b', {}, String(v)), h('span', {}, l));
+/** A video or sound file that is there already: choose or drop it, say who speaks, and get the transcript. */
+function recording(root) {
+  const el = h('div.file'), dl = downloader(), put = (...k) => el.replaceChildren(...k.filter(Boolean));
+  const ask = () => put(h('div.grow', {}, h('b', {}, 'Have a recording already?'), h('small', {}, 'Drop a video or sound file here. Kontho writes down who said what, on this computer.')), btn('Choose a file', quiet(async () => { const p = await call('choose_recording'); if (p) await look(p); })));
+  const look = async path => {
+    if (S.import) return toast('Another recording is still being written down.');
+    const f = await call('look_at_recording', { path }), L = S.settings.languages;
+    const lang = h('select', { 'aria-label': 'Language spoken' }, ...L.map(l => h('option', { value: l }, l === 'bn' ? 'Bengali, with English in between' : langName(l))));
+    const n = h('select', { 'aria-label': 'How many people speak' }, h('option', { value: '' }, 'Not sure'), ...Array.from({ length: 10 }, (_, i) => h('option', { value: i + 1 }, String(i + 1))));
+    const voice = !S.speakerModel && h('input', { type: 'checkbox', checked: true });
+    const ok = btn('Write it down', quiet(async () => {
+      ok.disabled = true;
+      try { if (voice?.checked) { await dl.get('speaker_download', {}, 'the voice model', 'speakers'); await load(); } await call('import_recording', { path, lang: lang.value, people: +n.value || null }); await load(); if (main.current === root) busy(); } finally { ok.disabled = false; }
+    }), '.pri');
+    put(h('div.grow', {}, h('b', {}, f.name), h('small', {}, f.seconds ? span(f.seconds) : '')), h('label', {}, 'Language', lang), h('label', {}, 'People', n), btn('Cancel', ask), ok, voice && h('label.wide', {}, voice, 'Tell the speakers apart (a 29 MB download, only this once)'), dl.el);
+  };
+  const busy = () => {
+    const bar = h('i'), t = h('small'), said = h('p.soft'), t0 = Date.now(); let a0;
+    put(h('div.grow', {}, h('b', {}, `Writing down ${S.import.name}`), t), btn('Stop', () => call('stop_import')), h('div.wide', {}, h('div.prog', {}, bar), said));
+    el.step = p => { a0 ??= p.at; const done = p.of ? Math.min(1, p.at / p.of) : 0, left = (Date.now() - t0) / 1000 * (p.of - p.at) / (p.at - a0); bar.style.width = done * 100 + '%'; t.textContent = !p.of ? 'Opening…' : done > .995 ? 'Sorting out who is who…' : `${span(p.at)} of ${span(p.of)}` + (p.at - a0 > 30 && left > 1 ? `, about ${left < 90 ? `${Math.ceil(left / 5) * 5} seconds` : `${Math.round(left / 60)} minutes`} left` : ''); said.textContent = p.text; };
+    el.step(S.import);
+  };
+  root.drop = quiet(async e => { el.classList.toggle('over', e.type !== 'tauri://drag-drop' && e.type !== 'tauri://drag-leave'); if (e.type === 'tauri://drag-drop' && e.payload.paths?.length) await look(e.payload.paths[0]); });
+  root.import = p => { if (!p.over) return S.import && el.step?.(p); if (p.id) go('meetings', p.id); else ask(); };
+  S.import ? busy() : ask();
+  return el;
+}
 const delb = (table, id, then) => { const b = ib('del', 'Delete', () => sure(b, 'Delete?', quiet(async () => { await call('remove', { table, id }); then(); }))); return b; };
 let sound;
 function entry(r) {
@@ -157,12 +193,13 @@ async function meeting(root, id) {
   const read = h('div.md', { tabIndex: 0, role: 'button', title: 'Click to edit', onclick: () => { if (getSelection().toString()) return; read.hidden = true; sum.hidden = false; sum.focus(); }, onkeydown: e => e.key === 'Enter' && (e.preventDefault(), read.click()) }), showSum = () => { read.replaceChildren(...(sum.value.trim() ? markdown(sum.value) : [h('span.soft', {}, 'No summary yet. Click to write one, or press Summarise.')])); read.hidden = false; sum.hidden = true; };
   sum.onblur = showSum; showSum();
   const store = () => call('save_meeting', { id, title: title.value || 'Untitled', notes: notes.value, summary: sum.value }).catch(() => {}); const d = debounce(store, 400); title.oninput = notes.oninput = sum.oninput = d;
-  const hw = h('div'); const w = wave(hw, { bars: 15, width: 84, height: 30 }); if (live) w.set('listen');
+  const hw = h('div'); const w = wave(hw, { bars: 15, width: 84, height: 30, travel: S.settings.barTravel }); if (live) w.set('listen');
   const segs = h('div'), put = s => { segs.querySelector('.empty')?.remove(); const n = h('div.seg' + (s.speaker === 'You' ? '' : '.o'), { 'data-t': s.start, 'data-who': s.speaker }, h('b', live ? {} : { title: 'Click to name this speaker', role: 'button', tabIndex: 0, onclick: () => rename(n), onkeydown: e => e.key === 'Enter' && rename(n) }, h('span', {}, s.speaker), h('small', {}, span(s.start))), h('div', {}, s.text)); const after = [...segs.children].findLast(x => +x.dataset.t <= s.start); after ? after.after(n) : segs.prepend(n); };
   const md = () => `# ${title.value}\n\n${sum.value ? sum.value + '\n\n' : ''}${notes.value ? `## Notes\n\n${notes.value}\n\n` : ''}## Transcript\n\n` + [...segs.querySelectorAll('.seg')].map(s => `**${s.dataset.who}** (${s.querySelector('b small').textContent}): ${s.children[1].textContent}`).join('\n\n');
+  const plain = () => `${title.value}\n${new Date(m.started).toLocaleString([], { dateStyle: 'long', timeStyle: 'short' })}\n\n` + (sum.value ? `${sum.value}\n\n` : '') + (notes.value ? `Notes\n${notes.value}\n\n` : '') + [...segs.querySelectorAll('.seg')].map(s => `${s.dataset.who} (${s.querySelector('b small').textContent})\n${s.children[1].textContent}`).join('\n\n') + '\n';
   /** Give a speaker a name, everywhere in this meeting. */
   const rename = n => {
-    const from = n.dataset.who, i = h('input', { type: 'text', value: /^(Speaker \d+|Others|Room)$/.test(from) ? '' : from, placeholder: from, 'aria-label': `Name for ${from}` }), sp = n.querySelector('b span'); let over;
+    const from = n.dataset.who, i = h('input', { type: 'text', value: /^(Speaker( \d+)?|Others|Room)$/.test(from) ? '' : from, placeholder: from, 'aria-label': `Name for ${from}` }), sp = n.querySelector('b span'); let over;
     const done = async ok => { if (over) return; over = true; const to = i.value.trim(); i.replaceWith(sp); if (!ok || !to || to === from) return; await call('rename_speaker', { id, from, to }); segs.querySelectorAll('.seg').forEach(x => { if (x.dataset.who === from) { x.dataset.who = to; x.querySelector('b span').textContent = to; } }); };
     i.onclick = e => e.stopPropagation(); i.onkeydown = e => { e.stopPropagation(); if (e.key === 'Enter') quiet(done)(true); if (e.key === 'Escape') done(false); }; i.onblur = () => quiet(done)(true); sp.replaceWith(i); i.focus();
   };
@@ -173,7 +210,7 @@ async function meeting(root, id) {
   const go2 = btn('Summarise', quiet(async () => { go2.disabled = true; go2.textContent = 'Summarising…'; try { await store(); sum.value = await call('summarise_meeting', { id }); showSum(); } finally { go2.disabled = false; go2.textContent = 'Summarise'; } }));
   root.append(btn('← Meetings', () => go('meetings')), h('div', { style: 'height:16px' }), title, h('p.soft', {}, new Date(m.started).toLocaleString([], { dateStyle: 'long', timeStyle: 'short' })));
   if (live) { const t = h('div.t.grow'), tick = () => { if (main.current !== root) return clearInterval(iv); t.textContent = `Recording ${span((Date.now() - S.meeting.started) / 1000)}`; }, iv = setInterval(tick, 1000); root.append(h('div.hero', {}, hw, t, btn('Stop', quiet(async () => { await call('stop_meeting'); await load(); go('meetings', id); }), '.pri'))); tick(); }
-  root.append(h('h2', {}, 'Notes'), notes, !live ? h('div', {}, h('div.row', {}, h('h2.grow', {}, 'Summary'), go2, btn('Copy all', async () => { await call('copy_text', { text: md() }); toast('Copied as Markdown'); })), read, sum) : '', strip, h('h2', {}, 'Transcript'), segs);
+  root.append(h('h2', {}, 'Notes'), notes, !live ? h('div', {}, h('div.row', {}, h('h2.grow', {}, 'Summary'), go2, btn('Copy all', async () => { await call('copy_text', { text: md() }); toast('Copied as Markdown'); }), btn('Save as file', quiet(async () => toast(`Saved to ${await call('save_transcript', { name: title.value, text: plain() })}`)))), read, sum) : '', strip, h('h2', {}, 'Transcript'), segs);
   root.refresh = w => w === `slides:${id}` && shots(); shots();
   root.summary = p => { if (p.meeting !== id) return; if (p.text) { sum.value = p.text; showSum(); if (p.title) title.value = p.title; go2.textContent = 'Summarise'; } else go2.textContent = p.of > 1 ? `Reading part ${p.step} of ${p.of}…` : 'Summarising…'; };
   m.segments.length ? m.segments.forEach(put) : segs.append(h('div.empty', {}, live ? 'Listening. Sentences appear when someone pauses.' : 'Nobody was heard in this recording.'));
@@ -227,7 +264,7 @@ function downloader(onstep) { const bar = h('i'), t = h('p.soft.small', { style:
   return { el, get: run, run: async langs => { if (toGet(langs) || S.missing.length) { await run('download_models', { langs }, 'speech models'); await load(); } } }; }
 const EXTRA = id => id === 'speakers' || S.llm.models.some(m => m.id === id);
 async function clipboard(root) {
-  let kind = 'all', group = '', n = 0;
+  let kind = 'all', group = '', n = 0, run = 0;
   const q = h('input', { type: 'text', placeholder: 'Search everything you copied', 'aria-label': 'Search clipboard history' }), tabs = h('div.chips', { style: 'margin:12px 0 4px' }), box = h('div'), about = h('span.soft.small.grow');
   const wipe = btn('Clear history', () => sure(wipe, 'Clear all but pinned and grouped?', quiet(async () => { const n = await call('clip_clear', { all: false }); toast(`Deleted ${n} clip${n === 1 ? '' : 's'}`); })));
   root.append(h('div.row', {}, h('h1.grow', {}, 'Clipboard'), h('span.soft.small', {}, ...keys(S.settings.shortcuts.clipboard || '–'))), h('p.lede', {}, 'Everything you copy, kept on this computer. Press the shortcut in any app to search it and paste.'));
@@ -240,7 +277,7 @@ async function clipboard(root) {
   };
   const draw = async reset => {
     if (reset) n = 0;
-    const l = await call('clips', { query: q.value, kind, group, offset: n }); if (reset) box.replaceChildren();
+    const mine = ++run, l = await call('clips', { query: q.value, kind, group, offset: n }); if (mine !== run) return; if (reset) box.replaceChildren();
     if (!l.length && !n) return box.append(h('div.empty', {}, h('b', {}, q.value ? 'Nothing found' : 'Nothing here yet'), q.value ? 'Try fewer letters.' : 'Copy something in any app.'));
     n += l.length; box.append(...l.map(one)); if (l.length === 60) { const b = btn('Show more', () => { b.remove(); draw(); }); box.append(b); }
   };
@@ -269,7 +306,7 @@ function tags(k, placeholder, tidy = x => x.trim()) {
 const exeName = x => { x = x.trim().toLowerCase(); return MAC ? x.replace(/\.app$/, '') : x && !x.endsWith('.exe') ? x + '.exe' : x; };
 async function focus(root) {
   const on = S.focus != null, left = h('div.t'), start = m => quiet(async () => { if (!S.settings.focusApps.length && !S.settings.focusSites.length) return toast('Add an app or website to block first.'); await call('set_focus', { minutes: m }); await load(); go('focus'); })();
-  const tick = () => { if (main.current !== root && main.contains(root)) return clearInterval(iv); left.textContent = S.focus ? `${span(Math.max(0, (S.focus - Date.now()) / 1000))} left` : 'On until you stop it'; }, iv = on ? setInterval(tick, 1000) : 0; if (on) tick();
+  const tick = () => { if (main.current !== root) return clearInterval(iv); left.textContent = S.focus ? `${span(Math.max(0, (S.focus - Date.now()) / 1000))} left` : 'On until you stop it'; }, iv = on ? setInterval(tick, 1000) : 0; if (on) tick();
   root.append(h('h1', {}, 'Focus'), h('p.lede', {}, `Kontho ${MAC ? 'hides' : 'minimises'} the apps and websites you choose while focus mode is on.`),
     h('div.hero', {}, h('div.grow', {}, on ? left : h('div.t', {}, 'Start focusing')), on ? btn('Stop', quiet(async () => { await call('set_focus', { minutes: null }); await load(); go('focus'); }), '.pri') : [btn('25 min', () => start(25), '.pri'), btn('50 min', () => start(50)), btn('Until I stop', () => start(0))]),
     h('h2', {}, 'Blocked apps'), h('p.soft.small', {}, MAC ? 'The name of the app, as Finder shows it.' : 'The program name, as Task Manager shows it.'), tags('focusApps', MAC ? 'e.g. discord' : 'e.g. discord.exe', exeName),
@@ -302,17 +339,17 @@ function barColors(look) {
 const themes = look => { const el = swatches('Theme', Object.entries(THEMES).map(([k, [n, c]]) => [k, n, c]), S.settings.accent, async v => { await save({ accent: v }); el.mark(v); look.dye(); }); return el; };
 // Two looks for the voice bar, each shown alive with a pretend voice. Choosing one also lets the real bar play it once.
 function looks() {
-  const el = h('div.looks', { role: 'group', 'aria-label': 'Look of the voice bar' }), pills = [], light = h('span.pill.light', {}, h('i'), h('i'), h('i')), bars = h('span.pill'), w = wave(bars, { bars: 27, width: 138, height: 30, gap: 3.4 });
-  for (const [k, t, d, pill] of [['wave', 'Wave', 'Thin bars that follow your voice', bars], ['glow', 'Glow', 'Calm at rest. Soft light comes with your voice', light]])
+  const el = h('div.looks', { role: 'group', 'aria-label': 'Look of the voice bar' }), pills = [], light = h('span.pill.light', {}, h('i'), h('i'), h('i')), bars = h('span.pill'), w = wave(bars, { bars: 27, width: 105, height: 28, gap: 2.3 });
+  for (const [k, t, d, pill] of [['wave', 'Wave', 'A calm line that rises as you speak', bars], ['glow', 'Glow', 'Calm at rest. Soft light comes with your voice', light]])
     el.append(h('button.look', { 'aria-pressed': S.settings.barLook === k, onclick: quiet(async e => { const o = e.currentTarget; await save({ barLook: k }); for (const x of el.children) x.setAttribute('aria-pressed', x === o); invoke('bar_demo'); }) }, h('span.stage', {}, pill), h('b', {}, t), h('small', {}, d)));
   w.set('listen');
   const dye = () => {
     const c = colors(S.settings), many = c.length > 1, r = many && ramp(c), mid = c[c.length >> 1], put = (k, v) => v ? el.style.setProperty(k, v) : el.style.removeProperty(k);
-    put('--pc', many ? r[r.length >> 1] : onDark(mid)); put('--c', mid); w.paint(r || null);
+    put('--pc', many ? r[r.length >> 1] : onDark(mid)); put('--c', mid); w.paint(r || null); w.travel(S.settings.barTravel);
     put('--g', many && `linear-gradient(90deg in oklab,${c.map(x => `color-mix(in oklch,${x},#0b0d14 62%)`)})`); [0, 1, 2].forEach(i => put('--p' + i, many && r[Math.round((.2 + .3 * i) * (r.length - 1))]));
   };
   dye(); el.dye = dye;
-  let i = 0, v = 0; const talk = setInterval(() => { if (i > 5 && !el.isConnected) { clearInterval(talk); w.set('rest'); return; } if (document.hidden) return; i++; const x = i * .04, l = x % 4.2 < 2.9 ? Math.max(0, Math.sin(x * 8.3)) * (.6 + .4 * Math.sin(x * 2.1)) : 0; w.level(l); v += (l - v) * (l > v ? .5 : .09); light.style.setProperty('--v', v.toFixed(3)); [...light.children].forEach((e, n) => e.style.setProperty('--s', (.55 + .45 * Math.sin(x * [1.7, 2.3, 1.3][n] + n * 2)).toFixed(3))); }, 40);
+  let i = 0, v = 0; const talk = setInterval(() => { if (i > 5 && !el.isConnected) { clearInterval(talk); w.set('rest'); return; } if (document.hidden) return; i++; const x = i * .04, l = pretend(x); w.level(l); v += (l - v) * (l > v ? .5 : .09); light.style.setProperty('--v', v.toFixed(3)); [...light.children].forEach((e, n) => e.style.setProperty('--s', (.55 + .45 * Math.sin(x * [1.7, 2.3, 1.3][n] + n * 2)).toFixed(3))); }, 40);
   return el;
 }
 const SECTIONS = [['general', 'General'], ['shortcuts', 'Shortcuts'], ['dictation', 'Dictation'], ['model', 'AI writer'], ['clipboard', 'Clipboard'], ['meetings', 'Meetings'], ['data', 'Privacy and data'], ['about', 'About']];
@@ -334,7 +371,9 @@ async function settings(root, sec = 'general') {
       const look = looks();
       const chosen = [...s.languages], dl = downloader(), size = h('span.soft.small.grow'), ap = btn('Save languages', quiet(async () => { ap.disabled = true; try { await dl.run(chosen); await save({ languages: chosen }); toast('Languages saved'); if (main.current === root) go('settings', 'general'); } finally { ap.disabled = !chosen.length; upd(); } }), '.pri');
       const upd = () => { ap.disabled = !chosen.length; ap.textContent = toGet(chosen) ? `Download ${bytes(toGet(chosen))} and save` : 'Save languages'; size.textContent = !chosen.length ? 'Choose at least one.' : chosen.length > 1 ? 'Kontho detects which of these you’re speaking. Fewer means fewer mix-ups.' : 'One language is fastest and most accurate.'; };
-      root.append(h('h2', {}, 'Languages'), languagePicker(chosen, upd), h('div.row', { style: 'margin:12px 0' }, size, ap), dl.el, h('button.link.small', { onclick: () => document.body.append(welcome()) }, 'Show the welcome page again'), h('h2', {}, 'App'), pick('mic', 'Microphone', null, [['', MAC ? 'The one your Mac uses' : 'Windows default'], ...S.mics.map(m => [m, m])]), sw('showBar', 'Show the voice bar', S.snoozed ? 'Hidden for an hour. Turn this off and on to have it back now.' : 'Drag it to another edge, or right-click it to hide it for an hour'), pick('barPlace', 'Where it sits', null, [['bottom', 'Bottom'], ['left', 'Left side'], ['right', 'Right side']]), look, ...barColors(look), sw('openAtLogin', MAC ? 'Open at login' : 'Open when Windows starts'), pick('theme', 'Appearance', null, [['system', MAC ? 'Match the Mac' : 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']]), h('div.set', {}, h('div', {}, 'Theme'), themes(look))); upd();
+      const travel = sw('barTravel', 'Let the wave travel', 'It wanders off to the left as you speak, instead of rising and falling in place. For the Wave look.'), tv = travel.querySelector('input'), flip = tv.onchange;
+      tv.onchange = quiet(async e => { await flip(e); look.dye(); if (S.settings.barLook === 'wave') invoke('bar_demo'); });
+      root.append(h('h2', {}, 'Languages'), languagePicker(chosen, upd), h('div.row', { style: 'margin:12px 0' }, size, ap), dl.el, h('button.link.small', { onclick: () => document.body.append(welcome()) }, 'Show the welcome page again'), h('h2', {}, 'App'), pick('mic', 'Microphone', null, [['', MAC ? 'The one your Mac uses' : 'Windows default'], ...S.mics.map(m => [m, m])]), sw('showBar', 'Show the voice bar', S.snoozed ? 'Hidden for an hour. Turn this off and on to have it back now.' : 'Drag it wherever you like. Right-click it to hide it for an hour'), pick('barPlace', 'Where it sits', null, [['bottom', 'Bottom, in the middle'], ['left', 'Left side'], ['right', 'Right side'], ...(s.barPlace.startsWith('at:') ? [[s.barPlace, 'Where you dropped it']] : [])]), sw('barQuiet', 'Hide it in full screen', 'Out of the way while a film, a game or a presentation fills the screen. It still shows while you speak.'), look, travel, ...barColors(look), sw('openAtLogin', MAC ? 'Open at login' : 'Open when Windows starts'), pick('theme', 'Appearance', null, [['system', MAC ? 'Match the Mac' : 'Match Windows'], ['light', 'Light'], ['dark', 'Dark']]), h('div.set', {}, h('div', {}, 'Theme'), themes(look))); upd();
     },
     shortcuts() {
       root.append(h('p.soft.small', { style: 'margin-top:20px' }, 'Click one, then press the keys you want. Esc clears it.'), S.rival ? h('p', {}, `${S.rival} is running too and uses the same shortcuts. Quit one of the two, or both will type.`) : '');
@@ -399,13 +438,14 @@ async function settings(root, sec = 'general') {
   }[sec])();
 }
 async function go(p, arg) {
+  if (document.querySelector('.key.rec')) invoke('capture_shortcut', { on: false }); // nobody is waiting for the keys any more
   page = p; document.querySelectorAll('nav button').forEach(b => b.dataset.p === p ? b.setAttribute('aria-current', 'page') : b.removeAttribute('aria-current'));
   const root = h('div'); main.current = root; main.scrollTop = 0;
   try { await pages[p](root, arg); } catch (e) { root.append(h('div.empty', {}, h('b', {}, 'This page didn’t load'), String(e))); console.error(e); }
   if (main.current === root) main.replaceChildren(root);
 }
 /** Click it, press the keys, done. */
-const keyButton = (now, set) => { const b = h('button.key', { type: 'button', onclick: async () => { b.classList.add('rec'); b.textContent = 'Press keys…'; await invoke('capture_shortcut', { on: true }); const un = await listen('captured', quiet(async e => { un(); b.classList.remove('rec'); try { await set(e.payload); } finally { b.textContent = now() || 'None'; } })); } }, now() || 'None'); return b; };
+const keyButton = (now, set) => { const b = h('button.key', { type: 'button', onclick: async () => { if (b.classList.contains('rec')) return; b.classList.add('rec'); b.textContent = 'Press keys…'; await invoke('capture_shortcut', { on: true }); const un = await listen('captured', quiet(async e => { un(); b.classList.remove('rec'); if (!b.isConnected) return; try { await set(e.payload); } finally { b.textContent = now() || 'None'; } })); } }, now() || 'None'); return b; };
 /** The user's own instructions for selected text, each with a shortcut. */
 function rewrites() {
   const box = h('div'), list = () => S.settings.rewrites, put = l => save({ rewrites: l });
@@ -432,14 +472,14 @@ function asks(changed) {
 function welcome() {
   const hw = h('div.w'), w = wave(hw, { bars: 31, width: 150, height: 40, gap: 2.6 }), body = h('div'), foot = h('div.foot'), el = h('div', { id: 'welcome' }, h('div', {}, h('header', {}, h('img', { src: 'icon.svg', alt: '' }), h('b', {}, ...NAME()), hw), body, foot));
   const chosen = [...S.settings.languages], dots = n => h('div.dots', { role: 'img', 'aria-label': `Step ${n} of ${MAC ? 4 : 3}` }, ...(MAC ? [1, 2, 3, 4] : [1, 2, 3]).map(i => h('i' + (i === n ? '.on' : '')))), tint = () => { const c = colors(S.settings); w.paint(c.length > 1 ? ramp(c) : null); };
-  let un = () => {}; const beat = setInterval(() => w.level(.5 + Math.random() * .4), 160), show = (kids, feet) => { un(); un = () => {}; body.replaceChildren(...kids); foot.replaceChildren(...feet); body.classList.remove('step'); void body.offsetWidth; body.classList.add('step'); el.scrollTop = 0; };
+  let un = () => {}, beat = 0; const talk = () => { clearInterval(beat); beat = setInterval(() => w.level(pretend(performance.now() / 1000)), 40); }, show = (kids, feet) => { un(); un = () => {}; body.replaceChildren(...kids); foot.replaceChildren(...feet); body.classList.remove('step'); void body.offsetWidth; body.classList.add('step'); el.scrollTop = 0; };
   const languages = () => {
-    const dl = downloader(() => w.level(.4 + .5 * Math.random())), sum = h('span.soft.small'), next = btn('Continue', quiet(async () => { next.disabled = true; body.inert = true; sum.hidden = true; try { await dl.run(chosen); await save({ languages: [...chosen] }); looksGood(); } finally { body.inert = false; sum.hidden = false; upd(); } }), '.pri');
+    talk(); const dl = downloader(), sum = h('span.soft.small'), next = btn('Continue', quiet(async () => { next.disabled = true; body.inert = true; sum.hidden = true; try { await dl.run(chosen); await save({ languages: [...chosen] }); looksGood(); } finally { body.inert = false; sum.hidden = false; upd(); } }), '.pri');
     const upd = () => { const n = toGet(chosen); next.disabled = !chosen.length; next.textContent = n ? `Download ${bytes(n)}` : 'Continue'; sum.textContent = !chosen.length ? 'Choose at least one language.' : `${chosen.length} chosen, ${n ? `${bytes(n)} to download, once` : 'nothing to download'}`; };
     show([h('h1', {}, 'Which languages do you speak?'), h('p.lede', {}, 'English and Bengali are already here. Add any other you speak. Fewer languages are faster and take less memory.'), languagePicker(chosen, upd, true)], [dots(1), h('div.grow', {}, sum, dl.el), next]); upd();
   };
   const looksGood = () => {
-    const look = looks(), dye = look.dye; look.dye = () => { dye(); tint(); }; tint();
+    talk(); const look = looks(), dye = look.dye; look.dye = () => { dye(); tint(); }; tint();
     show([h('h1', {}, 'Make it yours'), h('p.lede', {}, 'This is the bar you see while you speak. Pick a look and watch it at the edge of your screen.'), look, ...barColors(look), h('div.set', {}, h('div', {}, 'Theme of the app'), themes(look)),
       h('label.set', {}, h('div', {}, MAC ? 'Open at login' : 'Open when Windows starts'), h('input.sw', { type: 'checkbox', role: 'switch', checked: S.settings.openAtLogin, onchange: quiet(async e => { try { await save({ openAtLogin: e.target.checked }); } catch { e.target.checked = !e.target.checked; } }) }))],
     [dots(2), h('span.soft.small.grow', {}, 'You can change all of this later in Settings.'), btn('Back', languages), btn('Continue', quiet(MAC ? async () => permission() : tryIt), '.pri')]);
@@ -467,6 +507,8 @@ if (location.hash === '#notepad') {
   const rec = () => { const n = document.querySelector('nav [data-p=meetings]'); n.querySelector('.dot')?.remove(); if (S.meeting) n.append(h('span.dot')); };
   document.body.append(titlebar(), h('nav', {}, h('div.brand', {}, bw, h('span', {}, ...NAME())), b('home', 'Home'), b('insights', 'Insights'), b('dictionary', 'Dictionary'), b('snippets', 'Snippets'), b('style', 'Style'), b('clipboard', 'Clipboard'), b('scratchpad', 'Scratchpad'), b('meetings', 'Meetings'), b('focus', 'Focus'), h('div.sp'), b('settings', 'Settings')), main, toastEl);
   listen('changed', async ({ payload: w }) => { if (w === 'settings' || w === 'meetings') { await load(); rec(); } main.current?.refresh?.(w); });
+  for (const w of ['enter', 'leave', 'drop']) listen(`tauri://drag-${w}`, quiet(async e => { if (w === 'drop' && e.payload.paths?.length && !main.current?.drop) await go('meetings'); main.current?.drop?.({ type: e.event, payload: e.payload }); }));
+  listen('import', async ({ payload: p }) => { S.import = p.over ? null : p; if (p.error) toast(p.error); if (main.current?.import) main.current.import(p); else if (p.id) toast('Your recording is written down. It’s under Meetings.'); });
   listen('segment', e => main.current?.segment?.(e.payload));
   listen('summary', e => main.current?.summary?.(e.payload));
   await go('home'); rec();

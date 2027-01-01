@@ -121,19 +121,40 @@ fn ease(x: &mut f32, to: f32, secs: f32, dt: f32) -> bool { *x += (to - *x) * (1
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum State { Idle, Listening, Thinking, Done, Error, Ask }
 #[derive(Clone, PartialEq, Default, Debug)]
-pub struct Look { pub glow: bool, pub color: String, pub accent: String, pub place: String, pub show: bool, pub keys: Vec<String> }
+/// `quiet`: out of sight while something fills the whole screen, like a film
+/// `travel`: what was said wanders off to the left, instead of rising and falling in its place
+pub struct Look { pub glow: bool, pub travel: bool, pub color: String, pub accent: String, pub place: String, pub show: bool, pub quiet: bool, pub keys: Vec<String> }
+
+/// Where the bar sits, as parts of the usable screen: "bottom", "left", "right", or wherever it was dropped: "at:0.25,0.8".
+fn spot(place: &str) -> (f32, f32) {
+    let free = || { let (x, y) = place.strip_prefix("at:")?.split_once(',')?; let f = |v: &str| v.trim().parse::<f32>().ok().filter(|v| v.is_finite()).map(|v| v.clamp(0.0, 1.0)); Some((f(x)?, f(y)?)) };
+    match place { "left" => (0.0, 0.5), "right" => (1.0, 0.5), _ => free().unwrap_or((0.5, 1.0)) }
+}
 
 const BARS: usize = 27;
+/// The distance from one wave to the next
+const STEP: f32 = 3.9;
+/// The time one wave stands for, and how thick it is: a silent one is just a dot
+const BEAT: f32 = 0.072;
+const DOT: f32 = 1.7;
+/// In place: how soon the next wave, one step further out, follows
+const RIPPLE: f32 = 0.03;
+/// Half the height that is kept free for the pill, and how far that stays from the edge of the screen
+const HALF: f32 = 18.0;
+const EDGE: f32 = 12.0;
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Hit { Go, Cancel, Finish, No, Yes }
+enum Hit { Go, Cancel, Finish, No, Yes, Body }
 
 /// Everything the bar shows, and the pictures of it. Knows nothing about windows, so tests can look at it.
 struct Painter {
     look: Look, c: Canvas,
+    /// The middle of the pill in the window; and whether the window hangs below the pill, because there is no room above it
+    cx: f32, below: bool,
     state: State, command: bool, hands: bool, meeting: bool, hover: bool, over: Option<Hit>, still: bool,
     text: String, yes: String, fresh: u32, serial: i32, age: f32,
     w: Spring, h: Spring, say: Spring, lines: Spring, wide: Spring, hint: f32, knobs: f32, ask: f32, tick: f32, wave: f32,
-    bars: [Spring; BARS], past: [f32; 24], acc: f32, level: f32, loud: f32,
+    /// How high every wave stands, and how loud it was just before, the newest first
+    bars: [Spring; BARS + 1], past: [f32; BARS + 1], acc: f32, level: f32, loud: f32,
     voice: f32, blobs: [Spring; 5], band: [f32; 3], think: f32, pulse: f32, t: f32,
     pal: [[Rgb; STEPS]; 3], goal: [[Rgb; STEPS]; 3], inks: [Rgb; 3], inks_goal: [Rgb; 3], ink: Rgb, many: bool, flow: f32,
     grid: Vec<f32>, tide: Vec<f32>, kept: Vec<u32>, kept_as: [i32; 6], layout: Option<Words>, hints: Vec<(Words, bool)>, labels: Option<[Words; 2]>, was: Rect,
@@ -144,9 +165,9 @@ impl Painter {
     fn new(scale: f32) -> Res<Painter> {
         let pal = light(0.2, 262.0);
         let mut p = Painter {
-            look: Look::default(), c: Canvas::new(scale)?, state: State::Idle, command: false, hands: false, meeting: false, hover: false, over: None, still: false,
-            text: String::new(), yes: String::new(), fresh: 0, serial: 0, age: 1.0, w: Spring { x: 52.0, v: 0.0 }, h: Spring { x: 9.0, v: 0.0 }, say: Spring::default(), lines: Spring::default(), wide: Spring::default(), hint: 0.0, knobs: 0.0, ask: 0.0, tick: 0.0, wave: 0.0,
-            bars: [Spring::default(); BARS], past: [0.0; 24], acc: 0.0, level: 0.0, loud: 0.0, voice: 0.0, blobs: [Spring::default(); 5], band: [0.0; 3], think: 0.0, pulse: 0.0, t: 0.0,
+            look: Look::default(), c: Canvas::new(scale)?, cx: SIZE.0 / 2.0, below: false, state: State::Idle, command: false, hands: false, meeting: false, hover: false, over: None, still: false,
+            text: String::new(), yes: String::new(), fresh: 0, serial: 0, age: 1.0, w: Spring { x: 40.0, v: 0.0 }, h: Spring { x: 8.0, v: 0.0 }, say: Spring::default(), lines: Spring::default(), wide: Spring::default(), hint: 0.0, knobs: 0.0, ask: 0.0, tick: 0.0, wave: 0.0,
+            bars: [Spring::default(); BARS + 1], past: [0.0; BARS + 1], acc: 0.0, level: 0.0, loud: 0.0, voice: 0.0, blobs: [Spring::default(); 5], band: [0.0; 3], think: 0.0, pulse: 0.0, t: 0.0,
             pal: [pal; 3], goal: [pal; 3], inks: [[0.7, 0.8, 1.0]; 3], inks_goal: [[0.7, 0.8, 1.0]; 3], ink: [0.7, 0.8, 1.0], many: false, flow: 0.0, grid: vec![], tide: vec![], kept: vec![], kept_as: [0; 6], layout: None, hints: vec![], labels: None, was: Rect::default(),
             #[cfg(test)] spent: [0.0; 3],
         };
@@ -163,6 +184,7 @@ impl Painter {
 
     // ---- what to show
     fn set_look(&mut self, l: Look) {
+        if l.travel != self.look.travel { (self.past, self.acc) = ([0.0; BARS + 1], 0.0); }
         self.look = l;
         self.still = os::less_motion();
         let mut v: Vec<(&str, bool)> = vec![("Hold", false)];
@@ -186,7 +208,7 @@ impl Painter {
         }
         self.many |= many; // until the last of the old colours has gone
     }
-    fn set(&mut self, s: State) { self.state = s; if s != State::Listening { self.past = [0.0; 24]; } if s == State::Done { self.pulse = 1.0; self.tick = 0.0; } self.paint_with(); }
+    fn set(&mut self, s: State) { self.state = s; if s != State::Listening { self.past = [0.0; BARS + 1]; } if s == State::Done { self.pulse = 1.0; self.tick = 0.0; } self.paint_with(); }
     fn tell(&mut self, t: &str) {
         if t.is_empty() { self.text.clear(); return } // keeps the words while the bubble fades
         // Only the end of a long dictation is shown. The cut moves in big steps, so that lines don't rewrap all the time.
@@ -211,20 +233,21 @@ impl Painter {
         let g = self.look.glow;
         match self.state {
             State::Idle if self.hover => (self.hints.iter().map(|h| h.0.w + if h.1 { 12.0 } else { 0.0 } + 7.0).sum::<f32>() + 29.0, 36.0),
-            State::Idle => (52.0, 9.0),
-            State::Listening => (if self.hands { 238.0 } else if g { 196.0 } else { 178.0 }, 42.0),
-            State::Thinking => (if g { 150.0 } else { 166.0 }, 36.0),
-            State::Done => (64.0, 36.0),
-            State::Error => (46.0, 14.0),
+            State::Idle => (40.0, 8.0),
+            State::Listening => (if self.hands { 188.0 } else if g { 136.0 } else { 130.0 }, 38.0),
+            State::Thinking => (if g { 112.0 } else { 122.0 }, 34.0),
+            State::Done => (56.0, 34.0),
+            State::Error => (40.0, 13.0),
             State::Ask => (self.labels.as_ref().map_or(252.0, |l| l[0].w + l[1].w + 78.0).max(220.0), 40.0),
         }
     }
     /// The pill in css pixels: x, y, w, h
     fn pill(&self) -> [f32; 4] {
         let (w, h) = (self.w.x.max(8.0), self.h.x.max(6.0));
-        let x = match self.look.place.as_str() { "left" => PAD, "right" => SIZE.0 - PAD - w, _ => (SIZE.0 - w) / 2.0 };
-        [x, SIZE.1 - PAD - h, w, h]
+        [self.beside(w), if self.below { PAD } else { SIZE.1 - PAD - h }, w, h]
     }
+    /// Where something this wide starts: around the middle of the pill, but inside the window, and so on the screen.
+    fn beside(&self, w: f32) -> f32 { (self.cx - w / 2.0).min(SIZE.0 - PAD - w).max(PAD) }
     fn hit(&self, x: f32, y: f32) -> Option<Hit> {
         let [px, py, w, h] = self.pill();
         if x < px - 4.0 || y < py - 6.0 || x > px + w + 4.0 || y > py + h + 6.0 { return None }
@@ -233,7 +256,7 @@ impl Painter {
             State::Listening if self.hands && x < px + 44.0 => Some(Hit::Cancel),
             State::Listening if self.hands && x > px + w - 44.0 => Some(Hit::Finish),
             State::Ask => { let l = self.labels.as_ref()?; Some(if x < px + 6.0 + l[0].w + 30.0 { Hit::No } else { Hit::Yes }) }
-            _ => None,
+            _ => Some(Hit::Body),
         }
     }
 
@@ -247,10 +270,10 @@ impl Painter {
         self.t += dt;
         let (w, h) = self.goal_size();
         if self.still { self.w = Spring { x: w, v: 0.0 }; self.h = Spring { x: h, v: 0.0 }; }
-        self.w.go(w, 300.0, 26.0, dt); self.h.go(h, 300.0, 28.0, dt);
+        self.w.go(w, 560.0, 36.0, dt); self.h.go(h, 560.0, 39.0, dt);
         busy |= !self.w.still(w, 0.1) || !self.h.still(h, 0.1);
         let on = !self.text.is_empty() as u8 as f32;
-        self.say.go(on, 420.0, if on > 0.0 { 34.0 } else { 44.0 }, dt); busy |= !self.say.still(on, 0.004);
+        self.say.go(on, 560.0, if on > 0.0 { 40.0 } else { 44.0 }, dt); busy |= !self.say.still(on, 0.004);
         if let (Some(l), true) = (&self.layout, on > 0.0) {
             let (w, h) = (l.ink.min(470.0) + 31.0, l.h.min(80.0) + 19.0);
             self.wide.go(w, 340.0, 34.0, dt); self.lines.go(h, 340.0, 34.0, dt);
@@ -261,7 +284,7 @@ impl Painter {
         busy |= ease(&mut self.knobs, (talk && self.hands) as u8 as f32, 0.07, dt);
         busy |= ease(&mut self.ask, (self.state == Ask) as u8 as f32, 0.07, dt);
         busy |= ease(&mut self.tick, (self.state == Done) as u8 as f32, 0.09, dt);
-        busy |= ease(&mut self.wave, matches!(self.state, Listening | Thinking) as u8 as f32, 0.06, dt);
+        busy |= ease(&mut self.wave, matches!(self.state, Listening | Thinking) as u8 as f32, 0.04, dt);
         busy |= ease(&mut self.think, think as u8 as f32, 0.25, dt);
         busy |= ease(&mut self.pulse, 0.0, 0.28, dt);
         let k = 1.0 - (-dt / 0.12).exp();
@@ -275,9 +298,9 @@ impl Painter {
         self.level = self.level.max(ear[0]);
         let up = self.level > self.loud;
         ease(&mut self.loud, self.level, if up { 0.03 } else { 0.11 }, dt);
-        self.level *= (-dt / 0.08).exp();
+        self.level *= (-dt / 0.06).exp();
         let to = if talk { (self.loud * 1.35).min(1.0) } else { 0.0 };
-        let secs = if to > self.voice { 0.075 } else if talk { 0.42 } else { 0.14 };
+        let secs = if to > self.voice { 0.05 } else if talk { 0.42 } else { 0.14 };
         busy |= ease(&mut self.voice, to, secs, dt);
         for i in 0..3 { let e = ear[i + 1]; let secs = if e > self.band[i] { 0.03 } else { 0.16 }; ease(&mut self.band[i], e, secs, dt); }
         for (i, b) in self.blobs.iter_mut().enumerate() {
@@ -287,19 +310,28 @@ impl Painter {
             b.go(to, if to > b.x { 150.0 } else { 46.0 }, if to > b.x { 19.0 } else { 11.5 }, dt);
             busy |= !b.still(to, 0.004);
         }
-        // the waves: loudness travels outwards from the middle
-        self.acc += dt;
-        while self.acc > 0.03 { self.acc -= 0.03; self.past.copy_within(0..23, 1); self.past[0] = self.loud; }
-        let mid = (BARS - 1) as f32 / 2.0;
-        for i in 0..BARS {
-            let d = (i as f32 - mid).abs();
-            let env = (d / (mid + 1.0) * std::f32::consts::FRAC_PI_2).cos();
-            let to = if talk {
-                let p = d / 1.7; let j = p as usize;
-                let s = self.past[j] + (self.past[j + 1] - self.past[j]) * p.fract();
-                2.0 + 1.4 * env * (1.0 + (self.t * 2.4 - d * 0.55).sin()) + s.powf(0.8) * (0.74 + 0.26 * (i as f32 * 2.4 + self.t * 6.0).sin()) * (0.3 + 0.7 * env) * 29.0
-            } else if think { if self.still { 5.0 } else { 2.0 + (self.t * 5.2 - i as f32 * 0.4).sin().max(0.0).powi(3) * 12.0 * (0.4 + 0.6 * env) } } else { 0.0 };
-            self.bars[i].go(to, 270.0, 25.0, dt);
+        // The waves are a line of dots. In place, loudness runs from the middle to both ends, and every wave has a strength of its
+        // own that changes slowly. Travelling, what is being said grows at the right end, keeps its height and wanders to the left.
+        let travel = self.look.travel;
+        if talk && !travel {
+            self.acc += dt;
+            while self.acc >= RIPPLE { self.acc -= RIPPLE; self.past.copy_within(0..BARS, 1); self.past[0] = self.level; }
+        } else if talk {
+            self.acc += dt;
+            while self.acc >= BEAT { self.acc -= BEAT; self.past.copy_within(0..BARS, 1); self.past[0] = 0.0; self.bars.copy_within(0..BARS, 1); self.bars[0] = Spring::default(); }
+            self.past[0] += (self.level - self.past[0]) * (1.0 - (-dt / 0.035).exp());
+        }
+        for i in 0..=BARS {
+            let d = (i as f32 - (BARS - 1) as f32 / 2.0).abs();
+            let to = if talk && !travel {
+                let (j, f) = ((d / 1.6) as usize, (d / 1.6).fract());
+                let s = self.past[j] + (self.past[j + 1] - self.past[j]) * f;
+                let own = 0.62 + 0.38 * (i as f32 * 2.4 + if self.still { 0.0 } else { self.t * 2.6 }).sin();
+                DOT + ((s - 0.06).max(0.0) / 0.94).powf(1.3) * 17.0 * own * (0.3 + 0.7 * (d / (BARS as f32 / 2.0 + 1.0) * std::f32::consts::FRAC_PI_2).cos())
+            } else if talk {
+                DOT + ((self.past[i] - 0.06).max(0.0) / 0.94).powf(1.6) * 16.5
+            } else if think { if self.still { 4.0 } else { DOT + (self.t * 4.6 + i as f32 * 0.34).sin().max(0.0).powi(3) * 6.0 } } else { 0.0 };
+            self.bars[i].go(to, 300.0, 34.0, dt);
             busy |= !self.bars[i].still(to, 0.06);
         }
         busy
@@ -312,17 +344,17 @@ impl Painter {
         let [px, py, pw, ph] = self.pill();
         let halo = (self.voice * self.look.glow as u8 as f32).max(self.think * 0.4).max(self.pulse * 0.5) * self.look.glow as u8 as f32;
         let m = if halo > 0.01 { 32.0 } else { 14.0 };
-        let mut now = Rect { left: ((px - m) * sc) as i32, top: ((py - m) * sc) as i32, right: ((px + pw + m) * sc) as i32 + 1, bottom: bh };
+        let mut now = Rect { left: ((px - m) * sc) as i32, top: ((py - m) * sc) as i32, right: ((px + pw + m) * sc) as i32 + 1, bottom: if self.below { ((py + ph + m) * sc) as i32 + 1 } else { bh } };
         if self.meeting { now.right = now.right.max(((px + pw + 24.0) * sc) as i32); }
         let sa = self.say.x.clamp(0.0, 1.0);
         let bub = (sa > 0.004 && self.layout.is_some()).then(|| {
             let (w, h) = (self.wide.x, self.lines.x);
-            let x = match self.look.place.as_str() { "left" => PAD, "right" => SIZE.0 - PAD - w, _ => (SIZE.0 - w) / 2.0 };
-            [x, py - 11.0 - h + (1.0 - self.say.x) * 9.0, w, h]
+            let slide = (1.0 - self.say.x) * 9.0;
+            [self.beside(w), if self.below { py + ph + 11.0 - slide } else { py - 11.0 - h + slide }, w, h]
         });
-        if let Some([x, y, w, _]) = bub { now = Rect { left: now.left.min(((x - 18.0) * sc) as i32), top: now.top.min(((y - 16.0) * sc) as i32), right: now.right.max(((x + w + 18.0) * sc) as i32 + 1), bottom: bh }; }
-        now = Rect { left: now.left.max(0), top: now.top.max(0), right: now.right.min(bw), bottom: bh };
-        let r = Rect { left: now.left.min(self.was.left), top: now.top.min(self.was.top), right: now.right.max(self.was.right), bottom: bh };
+        if let Some([x, y, w, h]) = bub { now = Rect { left: now.left.min(((x - 18.0) * sc) as i32), top: now.top.min(((y - 16.0) * sc) as i32), right: now.right.max(((x + w + 18.0) * sc) as i32 + 1), bottom: now.bottom.max(((y + h + 18.0) * sc) as i32 + 1) }; }
+        now = Rect { left: now.left.max(0), top: now.top.max(0), right: now.right.min(bw), bottom: now.bottom.min(bh) };
+        let r = Rect { left: now.left.min(self.was.left), top: now.top.min(self.was.top), right: now.right.max(self.was.right), bottom: now.bottom.max(self.was.bottom) };
         self.was = now;
         let px_ = unsafe { self.c.pixels() };
         // The bubble changes only when words arrive: draw it once, keep it, and put it back for every picture in between.
@@ -396,7 +428,7 @@ impl Painter {
             } }
         }
         let reach = 0.30 * 42.0 * sc;
-        let edge_out = (r.bottom as f32 - cy - hh).max(1.0);
+        let edge_out = PAD * sc; // the window ends here
         let around: Vec<(f32, f32)> = (0..(34.0 * sc * 2.0) as usize + 2).map(|i| {
             let o = i as f32 / 2.0;
             let fade = 1.0 - smooth(0.45, 1.0, o / edge_out.max(18.0 * sc).min(32.0 * sc));
@@ -462,16 +494,17 @@ impl Painter {
         t.begin([x, y, x + w, y + h]);
         // Everything in the colour of the bar: plain, or a gradient `wide` pixels wide that flows along while someone speaks.
         let dye = |c: [Rgb; 3], a: f32, wide: f32| t.dye(c, a, self.many.then(|| (cx - wide / 2.0 - self.flow * wide, wide)));
-        if self.state == State::Idle && self.hint < 1.0 && !self.look.glow { t.pills(&[[cx - 12.0, cy - 1.0, 24.0, 2.0]], &dye(self.inks, 1.0 - self.hint, 24.0)); }
+        if self.state == State::Idle && self.hint < 1.0 && !self.look.glow { t.pills(&[[cx - 9.5, cy - 1.0, 19.0, 2.0]], &dye(self.inks, 1.0 - self.hint, 19.0)); }
         if !self.look.glow {
-            let (bw, step) = (1.7f32, 5.1f32);
-            let mut waves = Vec::with_capacity(BARS);
+            let mut waves = Vec::with_capacity(BARS + 1);
             for (i, b) in self.bars.iter().enumerate() {
-                if b.x < 0.25 { continue }
-                let (bx, hh) = (cx + (i as f32 - (BARS - 1) as f32 / 2.0) * step, b.x.min(h - 10.0).max(0.0));
-                waves.push([bx - bw / 2.0, cy - hh / 2.0, bw, hh]);
+                if !self.look.travel && i == BARS { continue }
+                let p = i as f32 + if self.still || !self.look.travel { 1.0 - 0.5 * self.still as u8 as f32 * self.look.travel as u8 as f32 } else { self.acc / BEAT };
+                let end = if self.look.travel { (p / 1.5).min(((BARS + 1) as f32 - p) / 4.0).clamp(0.0, 1.0) } else { 1.0 }; // travelling, they come and go at the ends without a jump
+                let (bx, hh, bw) = (cx + ((BARS + 1) as f32 / 2.0 - p) * STEP, b.x.min(h - 10.0) * end, DOT * end.sqrt());
+                if hh > 0.2 { waves.push([bx - bw / 2.0, cy - hh / 2.0, bw, hh]); }
             }
-            t.pills(&waves, &dye(self.inks, 1.0, BARS as f32 * step));
+            t.pills(&waves, &dye(self.inks, 1.0, BARS as f32 * STEP));
         }
         if self.hint > 0.01 {
             let total: f32 = self.hints.iter().map(|h| h.0.w + if h.1 { 12.0 } else { 0.0 } + 7.0).sum::<f32>() - 7.0;
@@ -543,7 +576,7 @@ fn bubble(out: &mut [u32], stride: i32, r: Rect, [x, y, w, h]: [f32; 4], rad: f3
 }
 
 // ---- the window
-enum Cmd { Say(Value), Look(Look), At((i32, i32)), Demo }
+enum Cmd { Say(Value, Instant), Look(Look), At((i32, i32)), Demo }
 #[derive(Clone)]
 pub struct Bar { tx: mpsc::Sender<Cmd>, bell: os::Bell }
 /// The mouse, with the place in the window: pressed, let go, pulled along while pressed, the other button; or the screens have changed
@@ -551,13 +584,13 @@ pub enum Ev { Down(f32, f32), Up(f32, f32), Pull(f32, f32), Menu, #[cfg(target_o
 
 impl Bar {
     /// Starts the bar on a thread of its own. `act` is called for clicks, with "handsFree", "stop", "cancel", "offerYes", "offerNo",
-    /// "place:left" (or right, bottom) after a drag, and "snooze", "pasteLast" or "open" from its menu.
+    /// "place:at:0.25,0.8" (or "place:bottom") after a drag, and "snooze", "pasteLast" or "open" from its menu.
     pub fn start(look: Look, act: impl Fn(&str) + Send + 'static) -> Res<Bar> {
         let ((tx, rx), (up, ready)) = (mpsc::channel(), mpsc::channel());
         let ready_window = os::prepare()?;
         std::thread::Builder::new().name("bar".into()).spawn(move || {
             match Window::open(ready_window).and_then(|h| Ok((h, Painter::new(1.0)?))) {
-                Ok((h, p)) => { let _ = up.send(Ok(h.bell())); Live { drawn: 0, h, p, look, at: (i32::MIN, 0), unit: 1.0, follow: Instant::now(), hide: None, shown: false, through: true, press: None, grab: None, pulled: false, demo: None, act: Box::new(act) }.run(rx) }
+                Ok((h, p)) => { let _ = up.send(Ok(h.bell())); Live { drawn: 0, asked: None, h, p, look, at: (i32::MIN, 0), unit: 1.0, follow: Instant::now(), hide: None, film: false, shown: false, through: true, press: None, grab: None, pulled: false, demo: None, act: Box::new(act) }.run(rx) }
                 Err(x) => { let _ = up.send(Err(x)); }
             }
         }).map_err(crate::store::e)?;
@@ -567,7 +600,7 @@ impl Bar {
     }
     fn send(&self, c: Cmd) { let _ = self.tx.send(c); self.bell.ring(); }
     /// {"state": "idle" | "listening" | "partial" | "thinking" | "done" | "error" | "ask" | "meeting", …}
-    pub fn say(&self, v: Value) { if crate::win::dry().is_some() { println!("[bar] {v}"); } self.send(Cmd::Say(v)) }
+    pub fn say(&self, v: Value) { if crate::win::dry().is_some() { println!("[bar] {v}"); } self.send(Cmd::Say(v, Instant::now())) }
     pub fn look(&self, l: Look) { self.send(Cmd::Look(l)) }
     /// Go to the screen that has this point.
     pub fn go(&self, at: (i32, i32)) { self.send(Cmd::At(at)) }
@@ -575,7 +608,7 @@ impl Bar {
     pub fn demo(&self) { self.send(Cmd::Demo) }
 }
 
-struct Live { drawn: u32, h: Window, p: Painter, look: Look, at: (i32, i32), unit: f32, follow: Instant, hide: Option<Instant>, shown: bool, through: bool, press: Option<Hit>, grab: Option<((i32, i32), (i32, i32))>, pulled: bool, demo: Option<Instant>, act: Box<dyn Fn(&str)> }
+struct Live { drawn: u32, /** when the message came that the next picture answers */ asked: Option<Instant>, h: Window, p: Painter, look: Look, at: (i32, i32), unit: f32, follow: Instant, hide: Option<Instant>, film: bool, shown: bool, through: bool, press: Option<Hit>, grab: Option<((i32, i32), (i32, i32))>, pulled: bool, demo: Option<Instant>, act: Box<dyn Fn(&str)> }
 impl Live {
     fn run(mut self, rx: mpsc::Receiver<Cmd>) {
         self.p.set_look(self.look.clone());
@@ -596,6 +629,7 @@ impl Live {
             if self.follow.elapsed() > Duration::from_millis(1500) {
                 self.follow = Instant::now();
                 if self.p.state == State::Idle && self.grab.is_none() { self.place(crate::win::cursor()); tops += 1; if tops % 8 == 0 { self.h.to_top(); } } // others that want to be on top may have covered it
+                if self.grab.is_none() { fresh |= self.look_around(); }
             }
             if fresh {
                 let now = Instant::now();
@@ -617,10 +651,11 @@ impl Live {
         if crate::win::dry().is_some() { println!("[drawn] {}", std::mem::take(&mut self.drawn)); }
         let p = &mut self.p;
         match c {
-            Cmd::Look(l) => { if l.place != p.look.place { self.at.0 = i32::MIN; } self.p.set_look(l); self.place(crate::win::cursor()); }
+            Cmd::Look(l) => { if l.place != p.look.place { self.at.0 = i32::MIN; } self.p.set_look(l); self.place(crate::win::cursor()); self.look_around(); }
             Cmd::At(a) => if self.grab.is_none() { self.place(a) },
             Cmd::Demo => if p.state == State::Idle || self.demo.is_some() { p.command = false; p.hands = false; p.set(State::Listening); self.demo = Some(Instant::now()); },
-            Cmd::Say(v) => {
+            Cmd::Say(v, at) => {
+                self.asked = Some(at);
                 let text = v["text"].as_str().unwrap_or("").to_string();
                 let s = match v["state"].as_str().unwrap_or("") {
                     "meeting" => { p.meeting = v["on"] == true; return }
@@ -662,7 +697,8 @@ impl Live {
             }
             Ev::Menu => {
                 if self.p.state != State::Idle { return false }
-                if let Some(n) = self.h.menu(&["Paste last transcript", "Hide for 1 hour", "Open Kontho"]) { self.choose(n) }
+                let all = ["Paste last transcript", "Hide for 1 hour", "Open Kontho", "Back to the bottom"];
+                if let Some(n) = self.h.menu(&all[..if self.p.look.place == "bottom" { 3 } else { 4 }]) { self.choose(n) }
             }
             #[cfg(target_os = "macos")] Ev::Chosen(n) => self.choose(n),
             Ev::Up(x, y) => {
@@ -671,7 +707,7 @@ impl Live {
                 let h = self.p.hit(x / s, y / s);
                 if h.is_none() || h != self.press.take() { return false }
                 match h.unwrap() {
-                    Hit::Go => (self.act)("handsFree"), Hit::Cancel => (self.act)("cancel"), Hit::Finish => (self.act)("stop"),
+                    Hit::Go => (self.act)("handsFree"), Hit::Cancel => (self.act)("cancel"), Hit::Finish => (self.act)("stop"), Hit::Body => {}
                     x => { (self.act)(if x == Hit::Yes { "offerYes" } else { "offerNo" }); self.hide = None; if self.p.state == State::Ask { self.p.set(State::Idle); self.p.tell(""); } if crate::win::dry().is_some() { println!("[bar] {{\"state\":\"idle\"}}"); } }
                 }
             }
@@ -681,30 +717,38 @@ impl Live {
     }
     /// Where the mouse is now. Tests have no mouse, only the place their message names.
     fn mouse(&self, x: f32, y: f32) -> (i32, i32) { if crate::win::dry().is_some() { (self.at.0 + x as i32, self.at.1 + y as i32) } else { crate::win::cursor() } }
-    /// Let go after a drag: the bar glides to the nearest of the three edges.
+    /// Let go after a drag: the bar stays where it is. Only what would leave the screen glides back in, and close to its old home at the bottom it settles there.
     fn drop(&mut self) {
-        let (s, mut from, [x, y, w, h]) = (self.unit, self.at, self.p.pill());
-        let c = (from.0 + ((x + w / 2.0) * s) as i32, from.1 + ((y + h / 2.0) * s) as i32); // the middle of the pill
-        let Some(Screen { work: r, .. }) = self.h.screen(c, true) else { return };
-        // On a wide screen the bottom has to be about as easy to reach as the sides.
-        let to = [(c.0 - r.left, "left"), (r.right - c.0, "right"), (r.bottom - c.1, "bottom")].into_iter().min_by_key(|x| x.0).unwrap().1;
-        self.p.look.place = to.into();
-        from.0 += ((x - self.p.pill()[0]) * s) as i32; // it sits elsewhere in its window at each edge
-        self.at.0 = i32::MIN;
-        self.place(c);
-        let end = self.at;
-        if self.unit == s { for k in 1..=16 {
-            let t = 1.0 - (1.0 - k as f32 / 16.0).powi(3);
-            self.at = (from.0 + ((end.0 - from.0) as f32 * t) as i32, from.1 + ((end.1 - from.1) as f32 * t) as i32);
+        let (s, from, [x, y, w, h]) = (self.unit, self.at, self.p.pill());
+        let y = if self.p.below { y } else { y + h }; // this edge of the pill stays put when it changes its size
+        let mut c = (from.0 + ((x + w / 2.0) * s) as i32, from.1 + ((y + if self.p.below { HALF } else { -HALF }) * s) as i32);
+        let Some(Screen { work: r, unit, .. }) = self.h.screen(c, true) else { return };
+        c = (c.0.clamp(r.left, r.right - 1), c.1.clamp(r.top, r.bottom - 1));
+        let (wide, high) = ((r.right - r.left) as f32, (r.bottom - r.top) as f32);
+        let home = ((c.0 - r.left) as f32 - wide / 2.0).abs() < 28.0 * unit && ((r.bottom - c.1) as f32) < (EDGE + HALF + 40.0) * unit;
+        let to = if home { "bottom".to_string() } else { format!("at:{:.4},{:.4}", (c.0 - r.left) as f32 / wide, (c.1 - r.top) as f32 / high) };
+        self.p.look.place = to.clone();
+        if let Some((end, unit, scale)) = self.aim(c) {
+            self.unit = unit;
+            self.p.resize(scale);
+            let [x2, y2, w2, h2] = self.p.pill();
+            let y2 = if self.p.below { y2 } else { y2 + h2 };
+            // the window may now lie differently around the pill; the pill itself starts from where it was
+            let from = (from.0 + ((x + w / 2.0 - x2 - w2 / 2.0) * s) as i32, from.1 + ((y - y2) * s) as i32);
+            self.p.draw();
+            if unit == s && (from.0 - end.0).abs().max((from.1 - end.1).abs()) > 2 { for k in 0..=14 {
+                let t = 1.0 - (1.0 - k as f32 / 14.0).powi(3);
+                self.at = (from.0 + ((end.0 - from.0) as f32 * t) as i32, from.1 + ((end.1 - from.1) as f32 * t) as i32);
+                self.h.push(&self.p.c, self.at, None);
+                self.h.beat();
+            } }
+            self.at = end;
             self.h.push(&self.p.c, self.at, None);
-            self.h.beat();
-        } }
-        self.at = end;
-        self.h.push(&self.p.c, self.at, None);
+        }
         (self.act)(&format!("place:{to}"));
     }
     /// What was chosen in the menu of a right click
-    fn choose(&self, n: usize) { if let Some(what) = ["pasteLast", "snooze", "open"].get(n) { (self.act)(what) } }
+    fn choose(&self, n: usize) { if let Some(what) = ["pasteLast", "snooze", "open", "place:bottom"].get(n) { (self.act)(what) } }
     /// The window is larger than what it shows: clicks go through it, except on the pill. Returns whether the mouse is close.
     fn cursor(&mut self, fresh: &mut bool) -> bool {
         let c = crate::win::cursor();
@@ -716,38 +760,62 @@ impl Live {
         if self.p.hover != on || self.p.over != hit { self.p.hover = on; self.p.over = hit; *fresh = true; }
         x > -200.0 && x < SIZE.0 + 200.0 && y > -200.0
     }
-    /// At the bottom of the screen that has this point, above the taskbar; or in the middle of one side.
+    /// Works out where the window belongs on the screen that has this point, and how the pill lies in it. The window never
+    /// sticks out to the left or right, where another screen may be; near the top it hangs below the pill instead of standing above it.
+    fn aim(&mut self, at: (i32, i32)) -> Option<((i32, i32), f32, f32)> {
+        let Screen { work: r, scale, unit: s } = self.h.screen(at, false)?;
+        let (to, cx, below) = lay([r.left, r.top, r.right, r.bottom].map(|v| v as f32), s, spot(&self.p.look.place));
+        (self.p.cx, self.p.below) = (cx, below);
+        Some((to, s, scale))
+    }
     fn place(&mut self, at: (i32, i32)) {
-        let Some(Screen { work: r, scale, unit: s }) = self.h.screen(at, false) else { return };
-        let (w, h) = ((SIZE.0 * s) as i32, (SIZE.1 * s) as i32);
-        let side = r.top + (r.bottom - r.top) / 2 - h + (38.0 * s) as i32; // the pill is at the bottom of its window
-        let to = match self.p.look.place.as_str() { "left" => (r.left, side), "right" => (r.right - w, side), _ => (r.left + (r.right - r.left - w) / 2, r.bottom - h + (6.0 * s) as i32) };
-        if to == self.at && scale == self.p.c.scale { return }
+        let old = (self.p.cx, self.p.below);
+        let Some((to, s, scale)) = self.aim(at) else { return };
+        if to == self.at && scale == self.p.c.scale && old == (self.p.cx, self.p.below) { return }
         (self.at, self.unit) = (to, s);
         self.p.resize(scale);
         self.p.draw();
         self.h.push(&self.p.c, self.at, None);
     }
+    /// Does a film, a game or a presentation fill the screen that the bar is on? Returns whether that has changed.
+    fn look_around(&mut self) -> bool {
+        let [x, y, w, h] = self.p.pill();
+        let film = self.p.look.quiet && self.p.look.show && self.h.covered((self.at.0 + ((x + w / 2.0) * self.unit) as i32, self.at.1 + ((y + h / 2.0) * self.unit) as i32));
+        std::mem::replace(&mut self.film, film) != film
+    }
     fn show(&mut self) {
-        let want = self.p.look.show || self.p.state != State::Idle || self.p.say.x > 0.02;
+        let want = (self.p.look.show && !self.film) || self.p.state != State::Idle || self.p.say.x > 0.02;
         self.drawn += 1;
         if want || self.shown { let r = self.p.draw(); self.h.push(&self.p.c, self.at, Some(r)); }
+        if let (Some(t), true) = (self.asked.take(), crate::win::dry().is_some()) { println!("[pill] {:.1} ms", t.elapsed().as_secs_f64() * 1000.0); }
         if want != self.shown { self.shown = want; self.h.show(want); }
     }
 }
 
-/// A made-up voice: words with pauses between them.
+/// Where the window goes for a pill at this spot of a screen (left, top, right, bottom; `s` units to a css pixel), the middle of
+/// the pill in it, and whether the window hangs below the pill.
+fn lay([l, t, r, b]: [f32; 4], s: f32, (fx, fy): (f32, f32)) -> ((i32, i32), f32, bool) {
+    let (x, free) = (l + fx * (r - l), (EDGE + HALF) * s);
+    let y = (t + fy * (b - t)).min(b - free).max(t + free);
+    let left = (x - SIZE.0 * s / 2.0).min(r - SIZE.0 * s).max(l);
+    let below = y - HALF * s - t < 118.0 * s; // the words need this much
+    let top = if below { y - (HALF + PAD) * s } else { y + (HALF + PAD - SIZE.1) * s };
+    ((left as i32, top as i32), (x - left) / s, below)
+}
+
+/// A made-up voice: syllables of their own strength, and words with pauses between them.
 fn pretend(t: f32) -> [f32; 4] {
     if !(0.35..3.6).contains(&t) { return [0.0; 4] }
-    let word = ((t * 2.1 * std::f32::consts::PI).sin() + 0.35).max(0.0) / 1.35 * if (1.9..2.3).contains(&t) { 0.0 } else { 1.0 };
-    let s = word * (0.72 + 0.28 * (t * 23.0).sin());
+    const SAID: [f32; 16] = [0.55, 0.95, 0.4, 0.0, 0.7, 1.0, 0.6, 0.3, 0.0, 0.0, 0.85, 0.5, 0.75, 0.35, 0.0, 0.6];
+    let x = (t - 0.35) * 5.0;
+    let s = SAID[x as usize % 16] * (x.fract() * std::f32::consts::PI).sin().max(0.0).sqrt();
     [s, s * (0.75 + 0.25 * (t * 3.1).sin()), s * (0.7 + 0.3 * (t * 4.3 + 1.0).sin()), s * (0.5 + 0.5 * (t * 5.7 + 2.0).sin())]
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn look(glow: bool, color: &str) -> Look { Look { glow, color: color.into(), accent: "ocean".into(), place: "bottom".into(), show: true, keys: vec!["Ctrl".into(), "Win".into()] } }
+    fn look(glow: bool, color: &str) -> Look { Look { glow, travel: false, color: color.into(), accent: "ocean".into(), place: "bottom".into(), show: true, quiet: true, keys: vec!["Ctrl".into(), "Win".into()] } }
     #[test] fn a_quiet_microphone_moves_the_bar_like_a_loud_one() {
         let voice = |gain: f32| -> Vec<f32> { (0..48000).map(|i| { let t = i as f32 / 16000.0; gain * (t * 1300.0).sin() * (t * 9.0).sin().max(0.0) }).collect() };
         let top = |x: &[f32]| { let mut e = Ear { lo: [0.0; 2], floor: -60.0, top: -36.0 }; x.chunks(160).map(|c| e.hear(c)[0]).skip(100).fold(0f32, f32::max) };
@@ -763,6 +831,24 @@ mod tests {
         let two = stops("#00c6ff,#7a5cff", "ocean"); assert!(two[0].1 < two[1].1 && two[1].1 < two[2].1, "{two:?}");
         assert_eq!(stops("#ff5f8f,#a05bff,#3fa9ff", "ocean")[1], hue("#a05bff"));
         assert_eq!((along(0.0), along(0.25), along(0.75), along(1.0)), ((0, 0.0), (0, 0.5), (1, 0.5), (1, 1.0)));
+    }
+    #[test] fn the_bar_goes_anywhere_and_stays_on_the_screen() {
+        for (screen, s) in [([0.0, 0.0, 1920.0, 1032.0], 1.0), ([-2560.0, 200.0, 0.0, 1592.0], 1.5), ([0.0, 0.0, 1280.0, 672.0], 1.25)] { for i in 0..=20 { for j in 0..=20 {
+            let (fx, fy) = (i as f32 / 20.0, j as f32 / 20.0);
+            let (at, cx, below) = lay(screen, s, (fx, fy));
+            let mut p = Painter::new(1.0).unwrap(); p.set_look(look(false, "")); (p.cx, p.below) = (cx, below);
+            p.hands = true; p.set(State::Listening); p.tell("So the plan for tomorrow is simple: we meet at ten, then decide what to build first and who takes it, and after that we all go home.");
+            for _ in 0..90 { p.step(0.016, [0.0; 4]); }
+            let ([x, y, w, h], m, n) = (p.pill(), p.wide.x, p.lines.x);
+            let bub = [p.beside(m), if below { y + h + 11.0 } else { y - 11.0 - n }, m, n];
+            for [x, y, w, h] in [[x, y, w, h], bub] { // pill and words, on the screen
+                let q = [at.0 as f32 + x * s, at.1 as f32 + y * s, at.0 as f32 + (x + w) * s, at.1 as f32 + (y + h) * s];
+                assert!(q[0] >= screen[0] && q[1] >= screen[1] - 1.0 && q[2] <= screen[2] + 1.0 && q[3] <= screen[3] + 1.0, "{screen:?} {fx},{fy}: {q:?}");
+            }
+            let mid = at.0 as f32 + (x + w / 2.0) * s; // and where it was asked to be, unless the edge is too close
+            assert!((mid - (screen[0] + fx * (screen[2] - screen[0]))).abs() < 2.0 || fx < 0.15 || fx > 0.85, "{fx}: {mid}");
+        } } }
+        assert_eq!((spot("bottom"), spot("left"), spot("at:0.25,0.8"), spot("at:nan,1"), spot("at:7,-1"), spot("?")), ((0.5, 1.0), (0.0, 0.5), (0.25, 0.8), (0.5, 1.0), (1.0, 0.0), (0.5, 1.0)));
     }
     #[test] fn comes_to_rest() {
         for (glow, color) in [(false, ""), (true, ""), (false, "#00c6ff,#7a5cff"), (true, "#ff5f8f,#a05bff,#3fa9ff")] {
@@ -798,6 +884,31 @@ mod tests {
             }
         };
         std::thread::scope(|s| { let film = &film; s.spawn(move || film("wave", false, "#ff5f8f,#a05bff,#3fa9ff", true)); for (n, g, c) in [("a", false, "#2ee6a6,#2fb8ff,#8b5cf6"), ("b", false, "#ffb03a,#ff4f86,#8b5cf6"), ("c", true, ""), ("d", true, "#ff5f8f,#a05bff,#3fa9ff")] { s.spawn(move || film(n, g, c, false)); } });
+    }
+    /// The check for full screen, with real windows that nobody can see: they are fully transparent and there for a moment.
+    #[cfg(windows)] #[test] #[ignore] fn films_are_noticed() {
+        use windows::{core::w, Win32::{Foundation::*, UI::{HiDpi::*, WindowsAndMessaging::*}}};
+        unsafe {
+            SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+            let (w, h) = (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN));
+            let with = |style: WINDOW_STYLE, ex: WINDOW_EX_STYLE, (w, h): (i32, i32)| {
+                let x = CreateWindowExW(ex | WS_EX_LAYERED | WS_EX_TOPMOST, w!("STATIC"), w!(""), style, 0, 0, w, h, None, None, None, None).unwrap();
+                SetLayeredWindowAttributes(x, COLORREF(0), 0, LWA_ALPHA).unwrap();
+                let _ = ShowWindow(x, SW_SHOWNOACTIVATE);
+                std::thread::sleep(Duration::from_millis(60));
+                let r = os::filled((w / 2, h / 2));
+                DestroyWindow(x).unwrap();
+                r
+            };
+            let none = WINDOW_EX_STYLE(0);
+            let before = os::filled((w / 2, h / 2));
+            println!("now: {before}");
+            assert!(with(WS_POPUP, none, (w, h)), "a film was not noticed");
+            assert_eq!(with(WS_POPUP, none, (w, h - 48)), before, "a large window that leaves the taskbar free");
+            assert_eq!(with(WS_POPUP, WS_EX_TOOLWINDOW, (w, h)), before, "a see-through helper");
+            assert_eq!(with(WS_POPUP, WS_EX_NOACTIVATE, (w, h)), before, "a layer of another program");
+            assert!(!with(WS_OVERLAPPEDWINDOW | WS_MAXIMIZE, none, (w, h)), "a maximised window while the taskbar hides itself");
+        }
     }
     /// Pictures of every state.   KONTHO_OUT=dir cargo test bar_pictures --profile quick -- --ignored --nocapture
     #[test] #[ignore] fn bar_pictures() {

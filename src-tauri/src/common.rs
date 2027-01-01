@@ -149,11 +149,16 @@ pub fn parse_file_list(b: &[u8]) -> Vec<String> {
 
 // ---- dry runs
 /// Tests keep the windows of the app off the screen, unless they want to look at them.
+/// Test hook: the file that the user "chose".
+pub fn fake_choice() -> Option<std::path::PathBuf> { std::env::var_os("KONTHO_FAKE_FILE").map(Into::into) }
 pub fn on_screen() -> bool { dry().is_none() || std::env::var_os("KONTHO_SHOW").is_some() }
 /// A dry run does not listen to the real keyboard, unless KONTHO_LISTEN asks for it: to test the listener inside the whole app.
 pub(crate) fn deaf() -> bool { dry().is_some() && std::env::var_os("KONTHO_LISTEN").is_none() }
 /// Dry run (KONTHO_DRY, for tests): no key presses, no clipboard, no hooks. Its value stands in for the selected text.
 pub fn dry() -> Option<String> { std::env::var("KONTHO_DRY").ok() }
+
+/// Tests only: typing fails for as long as this file exists.
+pub(crate) fn stuck() -> bool { std::env::var_os("KONTHO_FAKE_STUCK").is_some_and(|p| std::path::Path::new(&p).exists()) }
 
 // ---- the app in front
 #[derive(Clone, Debug, Default)]

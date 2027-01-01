@@ -381,7 +381,7 @@ static PASTING: Mutex<()> = Mutex::new(());
 /// Type text into the focused app through the clipboard, then put back what was on the clipboard.
 /// `typed` runs as soon as the keys are sent, before the wait that protects the clipboard.
 pub fn paste(t: &str, typed: impl FnOnce()) -> Res<()> {
-    if dry().is_some() { println!("[typed] {}", json!(t)); typed(); return Ok(()); }
+    if dry().is_some() { if stuck() { return Err("The test says no.".into()) } println!("[typed] {}", json!(t)); typed(); return Ok(()); }
     let _one = PASTING.lock();
     release_modifiers();
     let old = save();
@@ -389,7 +389,7 @@ pub fn paste(t: &str, typed: impl FnOnce()) -> Res<()> {
     tap_key(KEY_V.load(Relaxed), CGEventFlags::MaskCommand);
     typed();
     std::thread::sleep(Duration::from_millis(350)); // slow apps read the clipboard late
-    if seq() == mine { write(&old, false, true)?; } // unless the user copied something meanwhile
+    if seq() == mine { let _ = write(&old, false, true); } // unless the user copied something meanwhile
     learn_layout(); // for the next time, if the user changes the keyboard
     Ok(())
 }
@@ -491,6 +491,13 @@ fn pixels(i: &CGImage) -> Option<Pic> {
 
 /// Hands a web address or a page of System Settings to the Mac. Only ever called with fixed addresses.
 pub fn open_url(url: &str) -> Res<()> { if std::process::Command::new("/usr/bin/open").arg(url).status().is_ok_and(|s| s.success()) { Ok(()) } else { Err("Your Mac couldn’t open this.".into()) } }
+/// Lets the user choose a recording. None: changed their mind.
+pub fn choose_file(_: &[&str]) -> Res<Option<PathBuf>> {
+    if dry().is_some() { return Ok(fake_choice()) }
+    let o = std::process::Command::new("/usr/bin/osascript").args(["-e", "POSIX path of (choose file with prompt \"Choose a recording\" of type {\"public.audiovisual-content\"})"]).output().map_err(e)?;
+    let p = String::from_utf8_lossy(&o.stdout).trim().to_string();
+    Ok(if p.is_empty() { None } else { Some(p.into()) })
+}
 /// A small file that tells the Mac to start Kontho when the user logs in
 pub fn open_at_login(on: bool) -> Res<()> {
     let f = PathBuf::from(std::env::var_os("HOME").ok_or("No home folder.")?).join("Library/LaunchAgents/app.kontho.desktop.plist");

@@ -147,6 +147,37 @@ unsafe extern "system" fn proc(h: HWND, m: u32, wp: WPARAM, lp: LPARAM) -> LRESU
     LRESULT(0)
 }
 
+/// The uppermost real window on this screen: does it cover all of it?
+pub fn filled(at: (i32, i32)) -> bool {
+    use windows::Win32::Graphics::Dwm::{DwmGetWindowAttribute, DWMWA_CLOAKED};
+    unsafe {
+        let m = MonitorFromPoint(POINT { x: at.0, y: at.1 }, MONITOR_DEFAULTTONEAREST);
+        let mut i = MONITORINFO { cbSize: size_of::<MONITORINFO>() as u32, ..Default::default() };
+        if !GetMonitorInfoW(m, &mut i).as_bool() { return false }
+        let (s, mut next, mut n) = (i.rcMonitor, GetTopWindow(None), 0);
+        while let Ok(h) = next {
+            n += 1;
+            if n > 2000 { break }
+            next = GetWindow(h, GW_HWNDNEXT);
+            let (style, ex) = (GetWindowLongPtrW(h, GWL_STYLE) as u32, GetWindowLongPtrW(h, GWL_EXSTYLE) as u32);
+            // small helpers and see-through layers of other programs, this bar among them, lie on top of everything
+            if style & WS_VISIBLE.0 == 0 || style & WS_MINIMIZE.0 != 0 || ex & (WS_EX_TOOLWINDOW.0 | WS_EX_TRANSPARENT.0 | WS_EX_NOACTIVATE.0) != 0 { continue }
+            let (mut r, mut cloaked) = (RECT::default(), 0u32);
+            if GetWindowRect(h, &mut r).is_err() || r.right.min(s.right) - r.left.max(s.left) < 60 || r.bottom.min(s.bottom) - r.top.max(s.top) < 60 { continue }
+            let _ = DwmGetWindowAttribute(h, DWMWA_CLOAKED, &mut cloaked as *mut u32 as _, 4); // on another desktop, or asleep
+            if cloaked != 0 { continue }
+            let mut c = [0u16; 64];
+            let len = GetClassNameW(h, &mut c) as usize;
+            let class = String::from_utf16_lossy(&c[..len]);
+            if matches!(class.as_str(), "Progman" | "WorkerW") { return false } // the desktop
+            if matches!(class.as_str(), "Shell_TrayWnd" | "Shell_SecondaryTrayWnd") { continue }
+            if r.left <= s.left && r.top <= s.top && r.right >= s.right && r.bottom >= s.bottom { return style & WS_CAPTION.0 != WS_CAPTION.0 || style & WS_MAXIMIZE.0 == 0 }
+            if ex & WS_EX_TOPMOST.0 == 0 { return false } // a small window that stays on top, like a picture in a picture, does not end the film below it
+        }
+        false
+    }
+}
+
 /// Wakes the bar from another thread.
 #[derive(Clone)]
 pub struct Bell(isize);
@@ -182,10 +213,10 @@ impl Window {
         }
     }
     pub fn show(&self, on: bool) { unsafe { let _ = ShowWindow(self.0, if on { SW_SHOWNOACTIVATE } else { SW_HIDE }); } }
-    /// Waits until the next picture is due, in step with the screen, at 60 to 90 pictures a second on fast screens.
+    /// Waits until the next picture is due, in step with the screen, at up to 144 pictures a second.
     pub fn next_frame(&self, last: Instant) {
         let t = Instant::now();
-        loop { if unsafe { DwmFlush() }.is_err() || t.elapsed() < Duration::from_micros(300) { std::thread::sleep(Duration::from_millis(12)); } if last.elapsed() > Duration::from_micros(10_500) { break } }
+        loop { if unsafe { DwmFlush() }.is_err() || t.elapsed() < Duration::from_micros(300) { std::thread::sleep(Duration::from_millis(12)); } if last.elapsed() > Duration::from_micros(6_300) { break } }
     }
     /// Waits for one picture of the screen.
     pub fn beat(&self) { if unsafe { DwmFlush() }.is_err() { std::thread::sleep(Duration::from_millis(12)) } }
@@ -215,6 +246,11 @@ impl Window {
             let (s, r) = (dx as f32 / 96.0, i.rcWork);
             Some(Screen { work: Rect { left: r.left, top: r.top, right: r.right, bottom: r.bottom }, scale: s, unit: s })
         }
+    }
+    /// Does something fill the whole screen that has this point? A window that is only large leaves the taskbar free, or keeps its title bar.
+    pub fn covered(&self, at: (i32, i32)) -> bool {
+        if crate::win::dry().is_some() { return std::env::var_os("KONTHO_FAKE_FILM").is_some_and(|p| std::path::Path::new(&p).exists()) } // not what the user is watching
+        filled(at)
     }
     /// Puts the picture on the screen. `dirty`: only this part of it has changed.
     pub fn push(&self, c: &Canvas, at: (i32, i32), dirty: Option<Rect>) {
